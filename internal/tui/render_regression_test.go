@@ -1067,3 +1067,41 @@ func TestProviderPopupConfiguresUnconfiguredProviderAndPersists(t *testing.T) {
 		t.Fatalf("`/provider --fireworks` did not switch provider cleanly: prov=%q configured=%v", m.providerName, m.providerConfigured)
 	}
 }
+
+func TestProviderPopupPasteTargetsAPIKeyField(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	t.Setenv("TEST_FW_UNSET_KEY", "")
+
+	fw := provider.NewGatewayProxyProvider("fireworks", config.GatewayConfig{
+		BaseURL:      "https://api.fireworks.ai/inference/v1",
+		APIKeyEnv:    "TEST_FW_UNSET_KEY",
+		DefaultModel: "accounts/fireworks/models/kimi-k2-thinking",
+	})
+	reg := provider.NewRegistry()
+	reg.Register(fw)
+	reg.ClearActive()
+
+	m := NewModel("", "", "0.9.3", tmpDir, NewApprovalBridge(), make(chan string, 1), make(chan string, 1), make(chan tea.Msg, 16), make(chan struct{}, 1), nil, testMotion())
+	m.configPath = cfgPath
+	m.registry = reg
+	m = drive(m, tea.WindowSizeMsg{Width: 110, Height: 34})
+
+	m.textarea.SetValue("/provider")
+	m = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.overlays.has(overlayProvider) || m.providerWiz.step != providerStepConfigure {
+		t.Fatalf("expected providerStepConfigure, has=%v step=%v", m.overlays.has(overlayProvider), m.providerWiz.step)
+	}
+
+	m = drive(m, tea.PasteMsg{Content: "fw_pasted_key_789"})
+	if got := m.textarea.Value(); got != "" {
+		t.Fatalf("paste leaked into chatbox textarea: got %q, want empty", got)
+	}
+	if len(m.providerWiz.cfgFields) == 0 || m.providerWiz.cfgFields[0].key != "api_key" {
+		t.Fatalf("expected first configure field to be api_key, got %+v", m.providerWiz.cfgFields)
+	}
+	if got := m.providerWiz.cfgFields[0].input.Value(); got != "fw_pasted_key_789" {
+		t.Fatalf("api_key input value = %q, want %q", got, "fw_pasted_key_789")
+	}
+}

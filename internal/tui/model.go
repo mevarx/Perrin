@@ -756,6 +756,61 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 
+	case tea.PasteMsg:
+		if m.overlays.has(overlayApproval) {
+			return m, nil
+		}
+		if kind, ok := m.overlays.top(); ok {
+			var cmd tea.Cmd
+			switch kind {
+			case overlayProvider:
+				pw := &m.providerWiz
+				switch pw.step {
+				case providerStepConfigure:
+					if pw.cfgFocus >= 0 && pw.cfgFocus < len(pw.cfgFields) {
+						pw.cfgFields[pw.cfgFocus].input, cmd = pw.cfgFields[pw.cfgFocus].input.Update(msg)
+					}
+				case providerStepSelect:
+					if pw.providerList.SettingFilter() {
+						pw.providerList, cmd = pw.providerList.Update(msg)
+					}
+				case providerStepModel:
+					if pw.modelList.SettingFilter() {
+						pw.modelList, cmd = pw.modelList.Update(msg)
+					}
+				}
+			case overlayOrchestrate:
+				d := &m.orch.dialog
+				if d.focus == 1 {
+					d.orchModelInput, cmd = d.orchModelInput.Update(msg)
+				} else if d.focus == 3 {
+					d.subModelInput, cmd = d.subModelInput.Update(msg)
+				}
+			case overlayThemeEditor:
+				m.editor.input, cmd = m.editor.input.Update(msg)
+				m.commitEditorInput()
+			case overlaySession:
+				if m.sessionMode == sessionRenaming {
+					m.renameInput, cmd = m.renameInput.Update(msg)
+				} else if m.sessionPicker.SettingFilter() {
+					m.sessionPicker, cmd = m.sessionPicker.Update(msg)
+				}
+			case overlayPalette:
+				if m.palette.SettingFilter() {
+					m.palette, cmd = m.palette.Update(msg)
+				}
+			case overlayPicker:
+				if m.modelPicker.SettingFilter() {
+					m.modelPicker, cmd = m.modelPicker.Update(msg)
+				}
+			case overlayTheme:
+				if m.themePicker.SettingFilter() {
+					m.themePicker, cmd = m.themePicker.Update(msg)
+				}
+			}
+			return m, cmd
+		}
+
 	case tea.MouseWheelMsg:
 		// Modal input must not change the transcript behind the dialog.
 		if m.ready && m.overlays.empty() {
@@ -782,7 +837,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// is the focused surface.
 	_, isKey := msg.(tea.KeyPressMsg)
 	_, isPaste := msg.(tea.PasteMsg)
-	pasteOK := !isPaste || m.focus == focusEditor || m.focus == focusNone
+	pasteOK := !isPaste || (m.overlays.empty() && (m.focus == focusEditor || m.focus == focusNone))
 	if !isKey && pasteOK && !m.overlays.has(overlayApproval) && forwardToTextarea(msg) {
 		var taCmd tea.Cmd
 		m.textarea, taCmd = m.textarea.Update(msg)
