@@ -59,6 +59,16 @@ The [Go edit diagnostics replay](../benchmarks/live/results/2026-12-05-go-edit-d
 
 The [focused headless editing replay](../benchmarks/live/results/2026-12-05-focused-edits.md) measures file context and explicit edit requirements against the same six trials.
 
+## Harness improvement sequence
+
+1. Establish a [held-out paired baseline](../benchmarks/live/README.md#perrin-harness-roadmap-baseline) on the pinned local model and a dated hosted snapshot. Keep the six focused trials as a separate release gate. Compare verified outcomes and cost or latency under the same budgets and permissions.
+2. Compare an opt-in lean prompt against the general prompt. Make planning and verification discretionary in the lean profile and keep the focused edit profile available. Keep the baseline and candidate otherwise identical.
+3. Expose elapsed time, enforced request limits, and available tokens to the model outside the cached system prefix. Label estimates. Evaluate provider-native effort and an adaptive finalization reserve in separate comparisons.
+4. Run configured verification at completion, record actionable failures, and permit bounded repair. Associate passing evidence with the checked workspace state and keep the fast Go check available for focused edits.
+5. Measure optional worker delegation against single-agent runs under matching budgets. Add structured blocker reports to headless results and record worker cost and repeated lookups.
+
+Before changing defaults, require 6/6 verified focused trials, passing CI and workspace integrity checks, and a lean profile that matches the general profile's verified held-out completion rate while improving cost per verified task or latency. Choose defaults by model and workload from the paired results.
+
 Record one row per attempt. Keep the fixture manifest and exact prompts with the report.
 
 | Field | Record |

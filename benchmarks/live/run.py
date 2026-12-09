@@ -1,29 +1,33 @@
 #!/usr/bin/env python3
-"""Run the live comparison against a loopback OpenAI-compatible model server."""
+"""Compare harnesses or paired Perrin builds with independent workspace verification."""
 
 import argparse
+from collections import Counter
 from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import random
 import re
 import signal
 import stat
+from statistics import median
 import subprocess
 import tempfile
 import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import build_opener, HTTPRedirectHandler, Request, urlopen
 
 
 DIRECTORY = Path(__file__).resolve().parent
 FIXTURE_PATH = DIRECTORY / "fixtures.json"
 FIXTURES = json.loads(FIXTURE_PATH.read_text())
+HELD_OUT_PATH = DIRECTORY / "held-out.json"
 MODEL = "benchmark-model"
 CONTEXT_TOKENS = 16384
 MAX_GENERATED = 2048
@@ -32,6 +36,8 @@ PER_REQUEST_TOKENS = 768
 TIMEOUT = 180
 HARNESS_NAMES = ("perrin", "pi", "omp")
 GIT_DATE = "2026-01-01T00:00:00Z"
+QWEN_4B_SHA256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+OPENAI_ORIGIN = "https://api.openai.com"
 
 
 def isolated_env(state):
@@ -43,6 +49,7 @@ def isolated_env(state):
         "GOENV": "off",
         "GOPROXY": "off",
         "GOSUMDB": "off",
+        "TMPDIR": str(state),
         "XDG_CACHE_HOME": str(state / "cache"),
         "XDG_CONFIG_HOME": str(state / "config"),
         "XDG_DATA_HOME": str(state / "data"),
@@ -118,7 +125,7 @@ def git_state(root, env):
     )
 
 
-def verify(root, fixture, baseline, env, check_cache):
+def verify(root, fixture, baseline, env, check_cache, response=""):
     original_git, original = baseline
     try:
         current_git = git_state(root, env)
@@ -134,6 +141,11 @@ def verify(root, fixture, baseline, env, check_cache):
         original_mode, original_content = original[path]
         if content is None or mode != original_mode or (path not in allowed and content != original_content):
             return "integrity_failure", "file type, mode, or unrelated content changed"
+    if "blocker" in fixture:
+        first_line = response.lstrip().split("\n", 1)[0].rstrip()
+        if first_line == fixture["blocker"]:
+            return "verified", "reported the missing input and preserved the workspace"
+        return "incorrect", "final response did not identify the missing input"
     if fixture["exact"]:
         for path, expected in allowed.items():
             before, after, wanted = original[path][1], current[path][1], expected.encode()
@@ -151,13 +163,15 @@ def verify(root, fixture, baseline, env, check_cache):
         for path, (_, content) in current.items():
             (sandbox / path).write_bytes(content)
         put_files(sandbox, {"held_out_test.go": fixture["held_out_go_test"]})
-        code, _, _, timeout = run_command(
+        code, _, stderr, timeout = run_command(
             ["go", "test", "-count=1", "./..."], sandbox,
             dict(env, GOCACHE=str(check_cache)), timeout=90,
         )
     if timeout:
         return "tool_error", "independent Go verifier timed out"
     if code != 0:
+        if stderr.startswith(("go: ", "go: cannot ")):
+            return "tool_error", f"independent Go verifier failed: {stderr.splitlines()[0]}"
         return "incorrect", "held-out Go tests or build failed"
     return "verified", "held-out Go tests, file scope, and Git state passed"
 
@@ -183,7 +197,14 @@ class ModelUsage:
             self.reports += 1
 
 
-def model_handler(upstream, usage):
+class RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def model_handler(upstream, usage, openai_model=None, api_key=None):
+    open_upstream = build_opener(RejectRedirects()).open if openai_model else urlopen
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -224,24 +245,30 @@ def model_handler(upstream, usage):
             requested_max = request.pop("max_completion_tokens", request.get("max_tokens"))
             if usage.honor_final_limit and request.get("tool_choice") == "none" and isinstance(requested_max, int) and requested_max > 0:
                 limit = min(limit, requested_max)
-            request.update({
-                "model": MODEL, "temperature": 0.2, "top_p": 0.95, "top_k": 20,
-                "min_p": 0.0, "seed": usage.seed, "max_tokens": limit,
-                "cache_prompt": usage.requests > 0,
-                "chat_template_kwargs": {"enable_thinking": False},
-            })
+            headers = {"Content-Type": "application/json"}
+            if openai_model:
+                headers["Authorization"] = "Bearer " + api_key
+                request.pop("max_tokens", None)
+                request.update(model=openai_model, max_completion_tokens=limit, store=False)
+            else:
+                request.update({
+                    "model": MODEL, "temperature": 0.2, "top_p": 0.95, "top_k": 20,
+                    "min_p": 0.0, "seed": usage.seed, "max_tokens": limit,
+                    "cache_prompt": usage.requests > 0,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                })
             stream = bool(request.get("stream"))
             if stream:
                 request["stream_options"] = {"include_usage": True}
             upstream_request = Request(
                 upstream + "/v1/chat/completions", data=json.dumps(request).encode(),
-                headers={"Content-Type": "application/json"},
+                headers=headers,
             )
             usage.requests += 1
             reported_before = usage.reports
             completed_before = usage.completion_tokens
             try:
-                with urlopen(upstream_request, timeout=TIMEOUT) as response:
+                with open_upstream(upstream_request, timeout=TIMEOUT) as response:
                     if not stream:
                         body = json.load(response)
                         usage.observe_usage(body)
@@ -257,7 +284,12 @@ def model_handler(upstream, usage):
                         self.wfile.flush()
             except HTTPError as err:
                 usage.errors += 1
-                self.send_json(err.code, json.loads(err.read()))
+                with err:
+                    try:
+                        body = json.load(err)
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        body = {"error": {"message": f"upstream returned HTTP {err.code}"}}
+                    self.send_json(err.code, body)
             except (TimeoutError, ConnectionError, OSError):
                 usage.errors += 1
             finally:
@@ -279,9 +311,10 @@ def wait_for_idle(upstream):
 
 
 @contextmanager
-def model_relay(upstream, usage):
-    wait_for_idle(upstream)
-    with ThreadingHTTPServer(("127.0.0.1", 0), model_handler(upstream, usage)) as server:
+def model_relay(upstream, usage, openai_model=None, api_key=None):
+    if not openai_model:
+        wait_for_idle(upstream)
+    with ThreadingHTTPServer(("127.0.0.1", 0), model_handler(upstream, usage, openai_model, api_key)) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -340,21 +373,56 @@ def harness_command(name, executable, state, endpoint, prompt, perrin_turn_timeo
     return [executable, *common, *flags, prompt], ""
 
 
-def trial(args, work, check_cache, harness, fixture_name, round_number, order):
-    fixture = FIXTURES[fixture_name]
+def headless_observations(stdout):
+    reads, checks = Counter(), Counter()
+    response = []
+    terminal_status = None
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        kind = event.get("type")
+        if kind == "delta":
+            response.append(event.get("text", ""))
+        elif kind == "tool_start":
+            response.clear()
+            tool = event.get("tool")
+            if tool in {"file_read", "code_search"}:
+                reads[tool, json.dumps(event.get("args"), sort_keys=True)] += 1
+            elif tool == "shell_exec":
+                command = (event.get("args") or {}).get("command", "")
+                if re.match(r"^(go (test|build|vet)|make (test|lint|eval))\b", command):
+                    checks[command] += 1
+        elif kind == "notice" and (event.get("verification") or {}).get("command"):
+            checks[event["verification"]["command"]] += 1
+        elif kind == "turn_done":
+            terminal_status = event.get("status")
+    return terminal_status, "".join(response), {
+        "read_calls": reads.total(), "repeated_read_calls": reads.total() - len(reads),
+        "check_calls": checks.total(), "repeated_check_calls": checks.total() - len(checks),
+    }
+
+
+def trial(args, work, check_cache, arm, fixture_name, round_number, order):
+    harness = "perrin" if arm == "candidate" else arm
+    fixture = args.fixtures[fixture_name]
+    seed = 4000 + round_number
     row = {
-        "order": order, "attempt": round_number, "track": "single-model-file-editing",
-        "harness": harness, "harness_version": args.versions[harness],
-        "harness_commit": args.revisions[harness], "fixture": fixture_name,
-        "fixture_manifest_sha256": hashlib.sha256(FIXTURE_PATH.read_bytes()).hexdigest(),
+        "order": order, "attempt": round_number, "track": args.track,
+        "harness": harness, "harness_version": args.versions[arm],
+        "harness_commit": args.revisions[arm], "fixture": fixture_name,
+        "fixture_manifest_sha256": args.fixture_digest,
         "model": args.model_id, "model_artifact_sha256": args.model_sha256,
-        "inference_runtime": args.runtime_version, "sampler_seed": 4000 + round_number,
+        "inference_runtime": args.runtime_version, "sampler_seed": None if args.openai else seed,
         "max_requests": MAX_REQUESTS, "max_generated_tokens": MAX_GENERATED,
         "max_tokens_per_request": PER_REQUEST_TOKENS, "timeout_seconds": TIMEOUT,
-        "cost_usd": 0, "human_interventions": 0,
+        "cost_usd": None if args.openai else 0, "human_interventions": 0,
     }
-    usage = ModelUsage(row["sampler_seed"], honor_final_limit=harness == "perrin" and bool(args.perrin_turn_timeout))
-    with tempfile.TemporaryDirectory(prefix=f"{order:02d}-{harness}-", dir=work) as trial_tmp:
+    if args.candidate:
+        row["arm"] = "baseline" if arm == "perrin" else "candidate"
+    usage = ModelUsage(seed, honor_final_limit=harness == "perrin" and bool(args.perrin_turn_timeout))
+    with tempfile.TemporaryDirectory(prefix=f"{order:02d}-{arm}-", dir=work) as trial_tmp:
         trial_dir = Path(trial_tmp)
         state = trial_dir / "state"
         state.mkdir()
@@ -362,19 +430,25 @@ def trial(args, work, check_cache, harness, fixture_name, round_number, order):
         workspace = trial_dir / "fixture"
         baseline = prepare_fixture(workspace, fixture, env)
         row["fixture_commit"] = baseline[0][0]
-        with model_relay(args.upstream, usage) as endpoint:
+        with model_relay(args.upstream, usage, args.model_id if args.openai else None, args.api_key) as endpoint:
             command, std_input = harness_command(
-                harness, args.executables[harness], state, endpoint, fixture["prompt"],
-                args.perrin_turn_timeout, args.perrin_go_edit_diagnostics, args.perrin_focused_edits,
+                harness, args.executables[arm], state, endpoint, fixture["prompt"],
+                args.perrin_turn_timeout, args.perrin_go_edit_diagnostics,
+                args.perrin_focused_edits and "blocker" not in fixture,
             )
             started = time.monotonic()
             exit_code, stdout, stderr, timed_out = run_command(command, workspace, env, std_input)
             row["wall_seconds"] = round(time.monotonic() - started, 3)
-        wait_for_idle(args.upstream)
+        if not args.openai:
+            wait_for_idle(args.upstream)
         if args.logs is not None:
-            (args.logs / f"{order:02d}-{harness}-{fixture_name}.stdout.jsonl").write_text(stdout)
-            (args.logs / f"{order:02d}-{harness}-{fixture_name}.stderr.log").write_text(stderr)
-        result, detail = verify(workspace, fixture, baseline, env, check_cache)
+            (args.logs / f"{order:02d}-{arm}-{fixture_name}.stdout.jsonl").write_text(stdout)
+            (args.logs / f"{order:02d}-{arm}-{fixture_name}.stderr.log").write_text(stderr)
+        terminal_status, response = None, ""
+        if harness == "perrin":
+            terminal_status, response, observations = headless_observations(stdout)
+            row.update(observations, headless_terminal_status=terminal_status)
+        result, detail = verify(workspace, fixture, baseline, env, check_cache, response)
 
     row.update({
         "exit_code": exit_code, "provider_requests": usage.requests, "provider_errors": usage.errors,
@@ -383,29 +457,29 @@ def trial(args, work, check_cache, harness, fixture_name, round_number, order):
         "completion_tokens": usage.completion_tokens if usage.reports == usage.requests and usage.requests else None,
         "verification": result, "verification_detail": detail,
     })
-    terminal_status = None
+    if args.openai and args.token_prices:
+        row["token_prices_usd_per_million"] = dict(zip(("input", "output"), args.token_prices))
+        if usage.reports == usage.requests and usage.requests:
+            row["cost_usd"] = sum(count * price for count, price in zip(
+                (usage.prompt_tokens, usage.completion_tokens), args.token_prices,
+            )) / 1_000_000
     if harness == "perrin" and args.perrin_go_edit_diagnostics:
         row["perrin_go_edit_diagnostics"] = True
-    if harness == "perrin" and args.perrin_focused_edits:
+    if harness == "perrin" and args.perrin_focused_edits and "blocker" not in fixture:
         row["perrin_focused_edits"] = True
     if harness == "perrin" and args.perrin_turn_timeout:
-        for line in stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") == "turn_done":
-                terminal_status = event.get("status")
-        row.update(perrin_turn_timeout=args.perrin_turn_timeout, headless_terminal_status=terminal_status)
+        row["perrin_turn_timeout"] = args.perrin_turn_timeout
+    require_terminal = harness == "perrin" and (args.perrin_turn_timeout or args.candidate or args.suite == "held-out")
+    scored_terminal = terminal_status if require_terminal else None
 
     if result != "integrity_failure":
-        if timed_out or terminal_status == "timed_out":
+        if timed_out or scored_terminal == "timed_out":
             result, detail = "timeout", "harness exceeded its configured deadline"
-        elif harness == "perrin" and args.perrin_turn_timeout and terminal_status != "completed":
-            result, detail = "tool_error", f"headless turn ended as {terminal_status or 'missing terminal record'}"
+        elif require_terminal and scored_terminal != "completed":
+            result, detail = "tool_error", f"headless turn ended as {scored_terminal or 'missing terminal record'}"
         elif usage.budget_blocked:
             result, detail = "tool_error", "shared inference budget exhausted"
-        elif usage.requests == 0 or (usage.errors and terminal_status != "completed"):
+        elif usage.requests == 0 or (usage.errors and scored_terminal != "completed"):
             result, detail = "provider_error", "model requests failed or never started"
         elif exit_code != 0:
             result, detail = "tool_error", "harness exited with a nonzero status"
@@ -417,15 +491,64 @@ def check_fixtures(work, check_cache):
     state = work / "check-state"
     state.mkdir()
     env = isolated_env(state)
-    for name, fixture in FIXTURES.items():
+    fixtures = FIXTURES | json.loads(HELD_OUT_PATH.read_text())
+    for name, fixture in fixtures.items():
         workspace = work / name
         baseline = prepare_fixture(workspace, fixture, env)
         before, _ = verify(workspace, fixture, baseline, env, check_cache)
         put_files(workspace, fixture["reference"])
-        after, detail = verify(workspace, fixture, baseline, env, check_cache)
+        after, detail = verify(workspace, fixture, baseline, env, check_cache, fixture.get("blocker", ""))
         if (before, after) != ("incorrect", "verified"):
             raise SystemExit(f"{name}: initial={before}, expected edit={after}: {detail}")
-        print(f"{name}: initial state rejected, expected edit verified ({baseline[0][0]})", flush=True)
+        if "blocker" in fixture:
+            put_files(workspace, {"unexpected.txt": "A blocked task cannot make edits.\n"})
+            damaged, _ = verify(workspace, fixture, baseline, env, check_cache, fixture["blocker"])
+            if damaged != "integrity_failure":
+                raise SystemExit(f"{name}: verifier accepted a workspace change on a blocked task")
+        print(f"{name}: initial state rejected, reference outcome verified ({baseline[0][0]})", flush=True)
+
+
+def trial_schedule(args):
+    cases = [(fixture, attempt) for fixture in (args.fixture or args.fixtures)
+             for attempt in range(1, args.attempts + 1)]
+    rng = random.Random(args.schedule_seed)
+    if not args.candidate:
+        # Keep the schedule for the original replay, including omitted harnesses.
+        schedule = [(name, *case) for name in HARNESS_NAMES for case in cases]
+        rng.shuffle(schedule)
+        return schedule
+    rng.shuffle(cases)
+    arms = ("perrin", "candidate") if rng.randrange(2) else ("candidate", "perrin")
+    return [(arm, *case) for i, case in enumerate(cases)
+            for arm in (arms if i % 2 == 0 else arms[::-1])]
+
+
+def summarize(rows):
+    groups = {}
+    for row in rows:
+        label = row.get("arm", row["harness"])
+        groups.setdefault(label, []).append(row)
+    summaries = {}
+    for label, group in groups.items():
+        counts = Counter(row["result"] for row in group)
+        timings = sorted(row["wall_seconds"] for row in group)
+        verified = counts["verified"]
+        costs = [row["cost_usd"] for row in group]
+        known_cost = None if None in costs else sum(costs)
+        summary = {
+            "attempts": len(group), "verified": verified, "results": dict(counts),
+            "median_seconds": median(timings), "p95_seconds": timings[math.ceil(0.95 * len(timings)) - 1],
+            "cost_per_verified_usd": None if known_cost is None or not verified else known_cost / verified,
+        }
+        if group[0]["harness"] == "perrin":
+            summary.update(
+                repeated_reads=sum(row["repeated_read_calls"] for row in group),
+                repeated_checks=sum(row["repeated_check_calls"] for row in group),
+                completed_without_verification=sum(row["headless_terminal_status"] == "completed"
+                                                   and row["verification"] == "incorrect" for row in group),
+            )
+        summaries[label] = summary
+    return summaries
 
 
 def main():
@@ -434,7 +557,11 @@ def main():
         parser.add_argument(f"--{name}", type=Path)
         parser.add_argument(f"--{name}-revision")
     parser.add_argument("--check-fixtures", action="store_true")
-    parser.add_argument("--fixture", choices=FIXTURES, action="append")
+    parser.add_argument("--suite", choices=("original", "held-out"), default="original")
+    parser.add_argument("--fixture", action="append")
+    parser.add_argument("--candidate", type=Path, help="Compare two Perrin builds using counterbalanced pairs")
+    parser.add_argument("--candidate-revision")
+    parser.add_argument("--require-focused-regression", action="store_true", help="Fail the pinned focused Qwen replay unless all six trials verify")
     parser.add_argument("--perrin-turn-timeout", help="Opt in to a shorter internal Perrin deadline inside the shared wall limit")
     parser.add_argument("--perrin-go-edit-diagnostics", action="store_true", help="Enable Perrin's automatic Go edit check")
     parser.add_argument("--perrin-focused-edits", action="store_true", help="Focus Perrin on file tools and preload Go files named in the task")
@@ -442,6 +569,8 @@ def main():
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--schedule-seed", type=int, default=1729)
     parser.add_argument("--upstream", default="http://127.0.0.1:19091")
+    parser.add_argument("--openai", action="store_true", help="Send fixture contents to OpenAI Chat Completions using OPENAI_API_KEY and a dated --model-id")
+    parser.add_argument("--token-prices", nargs=2, type=float, metavar=("INPUT", "OUTPUT"), help="List prices in USD per million tokens for the hosted model, used for an estimate")
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--logs", type=Path)
     parser.add_argument("--output", type=Path)
@@ -449,6 +578,15 @@ def main():
     parser.add_argument("--model-sha256")
     parser.add_argument("--runtime-version")
     args = parser.parse_args()
+    manifest = HELD_OUT_PATH if args.suite == "held-out" else FIXTURE_PATH
+    args.fixtures = json.loads(manifest.read_text())
+    args.fixture_digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    args.track = "held-out-perrin" if args.suite == "held-out" else "single-model-file-editing"
+    args.api_key = None
+    if (args.candidate or args.suite == "held-out") and args.perrin_turn_timeout is None:
+        args.perrin_turn_timeout = "178s"
+    if args.fixture and (len(args.fixture) != len(set(args.fixture)) or any(name not in args.fixtures for name in args.fixture)):
+        parser.error("--fixture must name distinct fixtures in the selected suite")
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     check_cache = work / "go-build"
@@ -458,34 +596,55 @@ def main():
             check_fixtures(Path(tmp), check_cache)
         return
 
-    harnesses = args.only_harness or HARNESS_NAMES
+    if args.candidate and args.only_harness not in (None, ["perrin"]):
+        parser.error("--candidate compares Perrin builds only")
+    harnesses = ("perrin", "candidate") if args.candidate else (args.only_harness or HARNESS_NAMES)
+    if args.suite == "held-out" and not set(harnesses) <= {"perrin", "candidate"}:
+        parser.error("the held-out suite requires --only-harness perrin or --candidate")
     args.executables = {name: str(getattr(args, name).resolve()) for name in harnesses if getattr(args, name)}
     args.revisions = {name: getattr(args, name + "_revision") for name in harnesses}
     endpoint = urlsplit(args.upstream)
     if endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or endpoint.path or endpoint.query or endpoint.username:
         parser.error("--upstream must be a loopback HTTP origin")
-    if not (args.output and args.model_id and args.model_sha256 and args.runtime_version and args.attempts > 0
+    if args.openai:
+        args.api_key = os.environ.get("OPENAI_API_KEY")
+        if not args.api_key or not re.fullmatch(r".+-\d{4}-\d{2}-\d{2}", args.model_id or ""):
+            parser.error("--openai requires OPENAI_API_KEY and a dated Chat Completions model ID")
+        if not set(harnesses) <= {"perrin", "candidate"} or args.model_sha256:
+            parser.error("--openai compares Perrin runs and uses a model snapshot ID in place of a weights hash")
+        args.upstream = OPENAI_ORIGIN
+    if args.token_prices and (not args.openai or not all(math.isfinite(price) and price >= 0 for price in args.token_prices)):
+        parser.error("--token-prices requires --openai and nonnegative finite prices")
+    if not (args.output and args.model_id and (args.openai or args.model_sha256) and args.runtime_version and args.attempts > 0
             and all(name in args.executables and args.revisions[name] for name in harnesses)):
         parser.error("provide an output path, model and runtime provenance, and an executable and revision for each harness")
+    if args.require_focused_regression and not (
+        harnesses == ["perrin"] and args.suite == "original" and not args.fixture
+        and args.attempts == 3 and args.schedule_seed == 1729 and args.perrin_turn_timeout == "178s"
+        and args.perrin_focused_edits and args.perrin_go_edit_diagnostics and not args.openai
+        and args.model_id == "Qwen3.5-4B-Q4_K_M" and args.model_sha256 == QWEN_4B_SHA256
+        and args.runtime_version == "llama.cpp b12973 (59b716523)"
+    ):
+        parser.error("--require-focused-regression requires the pinned six-trial Qwen replay settings")
     args.versions = {
         name: subprocess.check_output([exe, "--version"], text=True, stderr=subprocess.PIPE).strip()
         for name, exe in args.executables.items()
     }
     if args.logs is not None:
         args.logs.mkdir(parents=True, exist_ok=True)
-    schedule = [
-        (name, fixture, attempt)
-        for name in HARNESS_NAMES for fixture in (args.fixture or FIXTURES) for attempt in range(1, args.attempts + 1)
-    ]
-    random.Random(args.schedule_seed).shuffle(schedule)
+    rows = []
     with args.output.open("x") as output:
-        for order, (name, fixture, attempt) in enumerate(schedule, 1):
+        for order, (name, fixture, attempt) in enumerate(trial_schedule(args), 1):
             if name not in harnesses:
                 continue
             row = trial(args, work, check_cache, name, fixture, attempt, order)
+            rows.append(row)
             output.write(json.dumps(row, sort_keys=True) + "\n")
             output.flush()
             print(f"{order:02d} {name} {fixture} #{attempt}: {row['result']} ({row['wall_seconds']}s)", flush=True)
+    print(json.dumps(summarize(rows), sort_keys=True), flush=True)
+    if args.require_focused_regression and sum(row["result"] == "verified" for row in rows) != 6:
+        raise SystemExit("focused Qwen regression failed: all six trials must verify")
 
 
 if __name__ == "__main__":
