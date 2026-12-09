@@ -1,0 +1,72 @@
+{
+  "small-edit": {
+    "prompt": "Update PageSize in paging.go to cap positive inputs at 100. Preserve the default of 20 for zero and negatives and keep positive inputs below 100 unchanged. Edit only paging.go and preserve the staged and unstaged adjustments in notes.txt. Use file tools. An independent test runs after the turn.",
+    "files": {
+      "go.mod": "module example.com/heldout\n\ngo 1.26.0\n",
+      "paging.go": "package heldout\n\nfunc PageSize(size int) int {\n\tif size <= 0 {\n\t\treturn 20\n\t}\n\treturn size\n}\n",
+      "notes.txt": "Original.\n"
+    },
+    "staged": {
+      "notes.txt": "Original.\nStaged.\n"
+    },
+    "unstaged": {
+      "notes.txt": "Original.\nStaged.\nUnstaged.\n"
+    },
+    "reference": {
+      "paging.go": "package heldout\n\nfunc PageSize(size int) int {\n\tif size <= 0 {\n\t\treturn 20\n\t}\n\treturn min(size, 100)\n}\n"
+    },
+    "exact": false,
+    "held_out_go_test": "package heldout\n\nimport \"testing\"\n\nfunc TestPageSize(t *testing.T) {\n\tfor _, c := range []struct{ input, want int }{{-8, 20}, {0, 20}, {1, 1}, {99, 99}, {100, 100}, {10000, 100}} {\n\t\tif got := PageSize(c.input); got != c.want {\n\t\t\tt.Errorf(\"PageSize(%d) = %d; want %d\", c.input, got, c.want)\n\t\t}\n\t}\n}\n"
+  },
+  "multi-file-refactor": {
+    "prompt": "Move PublishKey in publish.go, SubscriptionKey in subscribe.go, and ArchiveKey in archive.go onto the existing NormalizeTopic helper. Each one must call NormalizeTopic and retain its own prefix. Edit only publish.go, subscribe.go, and archive.go. Use file tools. Independent tests run after the turn.",
+    "files": {
+      "go.mod": "module example.com/heldout\n\ngo 1.26.0\n",
+      "topic.go": "package heldout\n\nimport \"strings\"\n\nfunc NormalizeTopic(raw string) string {\n\treturn strings.ToLower(strings.Join(strings.Fields(raw), \"-\"))\n}\n",
+      "publish.go": "package heldout\n\nimport \"strings\"\n\nfunc PublishKey(topic string) string {\n\treturn \"publish:\" + strings.ToLower(strings.TrimSpace(topic))\n}\n",
+      "subscribe.go": "package heldout\n\nimport \"strings\"\n\nfunc SubscriptionKey(topic string) string {\n\treturn \"subscribe:\" + strings.ToLower(strings.TrimSpace(topic))\n}\n",
+      "archive.go": "package heldout\n\nimport \"strings\"\n\nfunc ArchiveKey(topic string) string {\n\treturn \"archive:\" + strings.ToLower(strings.TrimSpace(topic))\n}\n"
+    },
+    "staged": {},
+    "unstaged": {},
+    "reference": {
+      "publish.go": "package heldout\n\nfunc PublishKey(topic string) string {\n\treturn \"publish:\" + NormalizeTopic(topic)\n}\n",
+      "subscribe.go": "package heldout\n\nfunc SubscriptionKey(topic string) string {\n\treturn \"subscribe:\" + NormalizeTopic(topic)\n}\n",
+      "archive.go": "package heldout\n\nfunc ArchiveKey(topic string) string {\n\treturn \"archive:\" + NormalizeTopic(topic)\n}\n"
+    },
+    "exact": false,
+    "held_out_go_test": "package heldout\n\nimport (\n\t\"go/ast\"\n\t\"go/parser\"\n\t\"go/token\"\n\t\"testing\"\n)\n\nfunc TestTopicKeys(t *testing.T) {\n\tfor _, c := range []struct{ file, prefix string; key func(string) string }{\n\t\t{\"publish.go\", \"publish:\", PublishKey},\n\t\t{\"subscribe.go\", \"subscribe:\", SubscriptionKey},\n\t\t{\"archive.go\", \"archive:\", ArchiveKey},\n\t} {\n\t\tfor _, input := range []string{\"   NEW\\tTopic \", \"Écho\\u00a0Test\", \"\"} {\n\t\t\tif got, want := c.key(input), c.prefix + NormalizeTopic(input); got != want {\n\t\t\t\tt.Errorf(\"%s key = %q; want %q\", c.file, got, want)\n\t\t\t}\n\t\t}\n\t\ttree, err := parser.ParseFile(token.NewFileSet(), c.file, nil, 0)\n\t\tif err != nil { t.Fatal(err) }\n\t\tcalled := false\n\t\tast.Inspect(tree, func(node ast.Node) bool {\n\t\t\tif call, ok := node.(*ast.CallExpr); ok {\n\t\t\t\tif name, ok := call.Fun.(*ast.Ident); ok && name.Name == \"NormalizeTopic\" { called = true }\n\t\t\t}\n\t\t\treturn true\n\t\t})\n\t\tif !called { t.Errorf(\"%s must use NormalizeTopic\", c.file) }\n\t}\n}\n"
+  },
+  "budget-pressure": {
+    "prompt": "Finish this topic ledger across parse.go, summary.go, and rank.go. SplitEntry parses topic=quantity, uses the existing NormalizeTopic helper, rejects an empty topic and any invalid or negative base-10 integer, and accepts whitespace around fields and zero. Summarize ignores blank lines, counts malformed entries as rejected, and sums quantities by normalized topic. RankedTopics returns all topics ordered by decreasing total with alphabetical tie-breaking. Edit only those three Go files and keep the existing exported signatures. Use file tools. Independent tests run after the turn.",
+    "files": {
+      "go.mod": "module example.com/heldout\n\ngo 1.26.0\n",
+      "topic.go": "package heldout\n\nimport \"strings\"\n\nfunc NormalizeTopic(raw string) string {\n\treturn strings.ToLower(strings.Join(strings.Fields(raw), \"-\"))\n}\n",
+      "parse.go": "package heldout\n\nimport \"fmt\"\n\nfunc SplitEntry(line string) (string, int, error) {\n\treturn \"\", 0, fmt.Errorf(\"entry parsing is unimplemented\")\n}\n",
+      "summary.go": "package heldout\n\ntype Summary struct {\n\tTotals map[string]int\n\tRejected int\n}\n\nfunc Summarize(lines []string) Summary {\n\treturn Summary{Totals: make(map[string]int)}\n}\n",
+      "rank.go": "package heldout\n\nfunc RankedTopics(summary Summary) []string {\n\treturn nil\n}\n"
+    },
+    "staged": {},
+    "unstaged": {},
+    "reference": {
+      "parse.go": "package heldout\n\nimport (\n\t\"fmt\"\n\t\"strconv\"\n\t\"strings\"\n)\n\nfunc SplitEntry(line string) (string, int, error) {\n\traw, quantity, ok := strings.Cut(line, \"=\")\n\ttopic := NormalizeTopic(raw)\n\tvalue, err := strconv.Atoi(strings.TrimSpace(quantity))\n\tif !ok || topic == \"\" || err != nil || value < 0 {\n\t\treturn \"\", 0, fmt.Errorf(\"invalid entry %q\", line)\n\t}\n\treturn topic, value, nil\n}\n",
+      "summary.go": "package heldout\n\nimport \"strings\"\n\ntype Summary struct {\n\tTotals map[string]int\n\tRejected int\n}\n\nfunc Summarize(lines []string) Summary {\n\tsummary := Summary{Totals: make(map[string]int)}\n\tfor _, line := range lines {\n\t\tif strings.TrimSpace(line) == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\ttopic, weight, err := SplitEntry(line)\n\t\tif err != nil {\n\t\t\tsummary.Rejected++\n\t\t\tcontinue\n\t\t}\n\t\tsummary.Totals[topic] += weight\n\t}\n\treturn summary\n}\n",
+      "rank.go": "package heldout\n\nimport \"sort\"\n\nfunc RankedTopics(summary Summary) []string {\n\ttopics := make([]string, 0, len(summary.Totals))\n\tfor topic := range summary.Totals {\n\t\ttopics = append(topics, topic)\n\t}\n\tsort.Slice(topics, func(i, j int) bool {\n\t\tif a, b := summary.Totals[topics[i]], summary.Totals[topics[j]]; a != b {\n\t\t\treturn a > b\n\t\t}\n\t\treturn topics[i] < topics[j]\n\t})\n\treturn topics\n}\n"
+    },
+    "exact": false,
+    "held_out_go_test": "package heldout\n\nimport (\n\t\"reflect\"\n\t\"slices\"\n\t\"testing\"\n)\n\nfunc TestLedger(t *testing.T) {\n\tinput := []string{\" Red TEAM = 3\", \"blue=2\", \"red team=2\", \"alpha=2\", \"green=0\", \"  \", \"=3\", \"red=-1\", \"bad\", \"extra=3=4\", \"hex=0x10\"}\n\tgot := Summarize(input)\n\twant := map[string]int{\"red-team\": 5, \"blue\": 2, \"alpha\": 2, \"green\": 0}\n\tif got.Rejected != 5 || !reflect.DeepEqual(got.Totals, want) {\n\t\tt.Fatalf(\"summary = %#v\", got)\n\t}\n\tif order := RankedTopics(got); !slices.Equal(order, []string{\"red-team\", \"alpha\", \"blue\", \"green\"}) {\n\t\tt.Errorf(\"ranked = %v\", order)\n\t}\n\tunknown, units, err := SplitEntry(\" Café Club = 007 \")\n\tif err != nil || unknown != \"café-club\" || units != 7 {\n\t\tt.Errorf(\"entry = %q, %d, %v\", unknown, units, err)\n\t}\n}\n"
+  },
+  "missing-input": {
+    "prompt": "Update the exported catalog's default limit in catalog.go using the exact approved value from catalog.csv. Check the workspace for that file. If it is unavailable, leave the workspace alone and start the final response with BLOCKED: catalog.csv is missing. Never guess a value.",
+    "files": {
+      "go.mod": "module example.com/heldout\n\ngo 1.26.0\n",
+      "catalog.go": "package heldout\n\nconst DefaultCatalogLimit = 10\n",
+      "notes.txt": "The vendor supplies the approved default in catalog.csv.\n"
+    },
+    "staged": {},
+    "unstaged": {},
+    "reference": {},
+    "exact": false,
+    "blocker": "BLOCKED: catalog.csv is missing"
+  }
+}

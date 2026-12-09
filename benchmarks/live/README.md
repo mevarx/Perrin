@@ -89,3 +89,59 @@ the server's reported token usage when available for every request in that
 trial. Harness time excludes fixture setup and the independent verifier. The
 driver performs no outage retries. Local inference incurs zero API charges, and
 the reported cost excludes machine time.
+
+## Perrin harness roadmap baseline
+
+First preserve the six focused Qwen3.5-4B trials. Use the pinned model and
+server from the [4B setup](results/2026-12-05-qwen35-4b.md) and put
+Go 1.26.11 and `gopls v0.24.0` on `PATH`. The gate exits with a failure if any
+of the six trials fails independent verification or fails to complete.
+
+```sh
+python3 benchmarks/live/run.py --check-fixtures --work "$BENCH_TOOL_DIR/work"
+python3 benchmarks/live/run.py --only-harness perrin \
+  --perrin "$BENCH_TOOL_DIR/perrin" --perrin-revision "$BENCH_PERRIN_REV" \
+  --perrin-focused-edits --perrin-go-edit-diagnostics --perrin-turn-timeout 178s \
+  --model-id Qwen3.5-4B-Q4_K_M \
+  --model-sha256 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4 \
+  --runtime-version 'llama.cpp b12973 (59b716523)' \
+  --require-focused-regression --work "$BENCH_TOOL_DIR/work" \
+  --logs "$BENCH_TOOL_DIR/focused-logs" --output "$BENCH_TOOL_DIR/focused.jsonl"
+```
+
+The [held-out suite](held-out.json) adds a small edit with dirty Git state, a
+three-file refactor, a task that puts pressure on the deadline, and a task
+blocked by a missing input. A correct blocker report counts as verified only
+when workspace bytes and Git state match the starting state. Run the baseline
+alone with `--only-harness perrin --suite held-out`. This suite defaults to a
+178-second Perrin deadline inside the 180-second outer limit.
+
+For an experiment, compare two builds with `--candidate` and
+`--candidate-revision`. Both arms run the same fixture and attempt together,
+with the order alternating across pairs. Use the same policy, deadlines, and
+inference limits in both arms. The runner writes one JSONL row per attempt and
+reports results, median and p95 wall time, repeated reads and checks, turns that
+reported completion without passing verification, and estimated API cost per
+verified task. Repeated reads use the same tool and identical arguments within a
+turn. Repeated checks use the same command. The p95 uses nearest rank. Use the
+JSONL rows to compare specific fixture pairs.
+
+```sh
+python3 benchmarks/live/run.py --suite held-out \
+  --perrin "$BENCH_TOOL_DIR/perrin" --perrin-revision "$BENCH_PERRIN_REV" \
+  --candidate "$BENCH_TOOL_DIR/perrin-candidate" --candidate-revision "$BENCH_CANDIDATE_REV" \
+  --model-id Qwen3.5-4B-Q4_K_M \
+  --model-sha256 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4 \
+  --runtime-version 'llama.cpp b12973 (59b716523)' \
+  --work "$BENCH_TOOL_DIR/work" --output "$BENCH_TOOL_DIR/paired-qwen.jsonl"
+```
+
+Run the same pair schedule with a dated OpenAI Chat Completions model snapshot
+that supports tool calls. Replace the model flags with `--openai --model-id
+"$BENCH_FRONTIER_MODEL" --runtime-version 'OpenAI Chat Completions'`, export
+`OPENAI_API_KEY` to the runner, and use a fresh output path. The relay sends the
+synthetic fixture context to OpenAI and keeps the API key out of the harness
+process. Hosted runs record no model hash or sampling seed. Supply published
+input and output prices with `--token-prices INPUT OUTPUT` to estimate API costs
+at list rates, excluding cache discounts. Cost is unavailable if usage is
+missing or prices were omitted. Include the pricing date with any report.
