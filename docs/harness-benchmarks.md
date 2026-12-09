@@ -69,6 +69,10 @@ The [focused headless editing replay](../benchmarks/live/results/2026-12-05-focu
 
 Before changing defaults, require 6/6 verified focused trials, passing CI and workspace integrity checks, and a lean profile that matches the general profile's verified held-out completion rate while improving cost per verified task or latency. Choose defaults by model and workload from the paired results.
 
+The [first roadmap baseline](../benchmarks/live/results/2026-12-09-roadmap-baseline.md) verified all six focused Qwen trials and one of the four general-profile held-out tasks.
+
+## Reporting requirements
+
 Record one row per attempt. Keep the fixture manifest and exact prompts with the report.
 
 | Field | Record |

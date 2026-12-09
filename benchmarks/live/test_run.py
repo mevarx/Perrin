@@ -37,6 +37,8 @@ class BenchmarkRunnerTests(unittest.TestCase):
             {"type": "delta", "text": "I can update that."},
             {"type": "tool_start", "tool": "file_read", "args": {"path": "catalog.csv", "limit": 1}},
             {"type": "tool_start", "tool": "file_read", "args": {"limit": 1, "path": "catalog.csv"}},
+            {"type": "tool_start", "tool": "shell_exec", "args": ["go test ./..."]},
+            {"type": "tool_start", "tool": "shell_exec", "args": {"command": False}},
             {"type": "notice", "verification": {"command": "gopls check"}},
             {"type": "notice", "verification": {"command": "gopls check"}},
             {"type": "delta", "text": "BLOCKED: catalog.csv"},

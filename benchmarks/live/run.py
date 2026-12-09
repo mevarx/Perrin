@@ -391,8 +391,9 @@ def headless_observations(stdout):
             if tool in {"file_read", "code_search"}:
                 reads[tool, json.dumps(event.get("args"), sort_keys=True)] += 1
             elif tool == "shell_exec":
-                command = (event.get("args") or {}).get("command", "")
-                if re.match(r"^(go (test|build|vet)|make (test|lint|eval))\b", command):
+                args = event.get("args")
+                command = args.get("command") if isinstance(args, dict) else None
+                if isinstance(command, str) and re.match(r"^(go (test|build|vet)|make (test|lint|eval))\b", command):
                     checks[command] += 1
         elif kind == "notice" and (event.get("verification") or {}).get("command"):
             checks[event["verification"]["command"]] += 1
@@ -475,10 +476,10 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
     if result != "integrity_failure":
         if timed_out or scored_terminal == "timed_out":
             result, detail = "timeout", "harness exceeded its configured deadline"
-        elif require_terminal and scored_terminal != "completed":
-            result, detail = "tool_error", f"headless turn ended as {scored_terminal or 'missing terminal record'}"
         elif usage.budget_blocked:
             result, detail = "tool_error", "shared inference budget exhausted"
+        elif require_terminal and scored_terminal != "completed":
+            result, detail = "tool_error", f"headless turn ended as {scored_terminal or 'missing terminal record'}"
         elif usage.requests == 0 or (usage.errors and scored_terminal != "completed"):
             result, detail = "provider_error", "model requests failed or never started"
         elif exit_code != 0:
