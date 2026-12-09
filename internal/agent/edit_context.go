@@ -94,7 +94,7 @@ func trackPreparedEdits(record tools.MutationRecorder, tool *preparedToolCall) t
 }
 
 func (a *AgentLoop) recordSettledEdits(entries []*preparedToolCall, m *turnMetrics) {
-	if len(a.RequiredEditFiles) == 0 && len(a.RequiredGoCalls) == 0 {
+	if a.planMode.active || (len(a.RequiredEditFiles) == 0 && len(a.RequiredGoCalls) == 0) {
 		return
 	}
 	for _, entry := range entries {
@@ -115,6 +115,9 @@ func (a *AgentLoop) recordSettledEdits(entries []*preparedToolCall, m *turnMetri
 }
 
 func (a *AgentLoop) pendingEditRequirements(m *turnMetrics) []string {
+	if a.planMode.active {
+		return nil
+	}
 	var pending []string
 	for _, path := range a.RequiredEditFiles {
 		path = filepath.Clean(path)
@@ -196,7 +199,7 @@ func fileHasGoCall(file *ast.File, check GoCallRequirement) bool {
 // prepareEditContext inserts ordinary tool calls and results before the first
 // model request. The regular approval, hook, and result redaction paths apply.
 func (a *AgentLoop) prepareEditContext(ctx context.Context, m *turnMetrics) error {
-	if len(a.EditContextFiles) == 0 || a.ToolRegistry == nil || a.Approval == nil ||
+	if a.planMode.active || len(a.EditContextFiles) == 0 || a.ToolRegistry == nil || a.Approval == nil ||
 		a.ToolRegistry.Get("file_read") == nil || a.Approval.IsDenied("file_read") {
 		return nil
 	}

@@ -164,7 +164,7 @@ func (a *AgentLoop) openStream(ctx context.Context, p provider.Provider, model s
 				return nil, fmt.Errorf("stream error: %w", err)
 			}
 			a.emit(LoopEvent{Kind: EventNotice, Text: fmt.Sprintf("[Context overflow again after automatic compaction: dropped %d earlier turns and retried once with truncated history.]", dropped)})
-			history = truncated
+			history = a.planRequestHistory(truncated)
 			m.addPromptTokens(history)
 			continue
 		}
@@ -192,7 +192,7 @@ func (a *AgentLoop) openStream(ctx context.Context, p provider.Provider, model s
 			a.emit(LoopEvent{Kind: EventNotice, Text: "[Context overflow: history is already minimal, so the request was not retried.]"})
 			return nil, fmt.Errorf("stream error: %w", err)
 		}
-		history = truncated
+		history = a.planRequestHistory(truncated)
 		m.addPromptTokens(history)
 	}
 }

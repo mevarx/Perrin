@@ -117,9 +117,17 @@ perrin --provider ollama
 | `/sessions [id]`, `/new` | Browse/resume saved sessions or start fresh |
 | `/fork [message_id]`, `/fork points` | Create a saved branch at a reply or list available fork points |
 | `/compact`, `/stats` | Summarize earlier turns or inspect token usage |
+| `/plan [goal\|status\|apply\|off]` | Draft and refine a read-only plan, then choose when to implement it |
 | `/clear`, `/cls`, `/reset` | Clear screen + history, screen only, or history only |
 | `/commit [msg]` | Commit modified files with an `Assisted-by:` trailer |
 | `/help`, `/exit` | Open inline command popup or quit |
+
+Use `/plan <goal>` to draft a plan, or enter `/plan` followed by the goal.
+Ordinary messages refine the draft while planning mode is active. The model
+can read and search workspace files under the usual policy. Use `/plan apply`
+to start implementation under normal approvals, or `/plan off` to discard
+the pending draft. Planning mode works in the TUI, plain mode, and headless
+JSONL. The pending draft stays in the current running session.
 
 ### Keybindings
 

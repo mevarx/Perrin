@@ -284,6 +284,7 @@ type AgentLoop struct {
 	workerMutationRecorder tools.MutationRecorder
 	terminalResponse       string
 	terminalResponseSet    bool
+	planMode               planMode
 	verification           []VerificationEvidence
 }
 
@@ -410,8 +411,8 @@ func toolArgPreview(raw string) string {
 
 func (a *AgentLoop) toolSpecsAsProvider() []provider.ToolSpec {
 	toolSpecs := a.ToolRegistry.Specs()
-	if a.FocusedEdits {
-		toolSpecs = slices.DeleteFunc(toolSpecs, func(s tools.ToolSpec) bool { return !isFocusedEditTool(s.Name) })
+	if a.FocusedEdits || a.planMode.active {
+		toolSpecs = slices.DeleteFunc(toolSpecs, func(s tools.ToolSpec) bool { return !a.modelToolAllowed(s.Name) })
 	}
 	if a.Approval != nil {
 		toolSpecs = a.Approval.AdvertisedToolSpecs(toolSpecs)
@@ -543,6 +544,10 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 		if m.planChanged {
 			a.EnsureSystemPrompt()
 		}
+		if modelTurn && a.planMode.active && err == nil && ctx.Err() == nil && a.terminalResponseSet {
+			a.planMode.draft, _ = tools.RedactToolOutput(strings.TrimSpace(a.terminalResponse))
+			a.emit(LoopEvent{Kind: EventNotice, Text: a.planMode.status()})
+		}
 		// land every queued message before the end event so a cut-short
 		// turn loses nothing.
 		if a.Session != nil {
@@ -571,7 +576,8 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 			a.reportRecoveredMutations(true)
 		}
 	}
-	if res := a.handleSlashCommand(ctx, input); res.Handled {
+	res := a.handleSlashCommand(ctx, input)
+	if res.Handled && res.modelPrompt == "" {
 		m.slashCommand = true
 		if a.Approval != nil && !a.isChildAgent {
 			a.Approval.SetSessionID(a.Session.ID())
@@ -592,6 +598,16 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 			a.emit(LoopEvent{Kind: EventNotice, Text: res.Output})
 		}
 		return nil
+	}
+	if res.modelPrompt != "" {
+		input = res.modelPrompt
+	}
+	if a.planMode.active {
+		if a.planMode.goal == "" {
+			a.planMode.goal = input
+		}
+		a.planMode.draft = ""
+		a.terminalResponse, a.terminalResponseSet = "", false
 	}
 
 	a.Session.AddMessage(provider.Message{Role: "user", Content: input})
@@ -635,8 +651,25 @@ func (a *AgentLoop) handleSlashCommand(ctx context.Context, input string) Comman
 		RecoverRun:     a.recoveryCommand,
 		Hooks:          a.Hooks,
 		Plan:           a.Plan,
+		PlanMode:       a.planCommand,
 	}
-	return HandleCommand(ctx, cmdCtx, input)
+	previousSession := a.Session.ID()
+	res := HandleCommand(ctx, cmdCtx, input)
+	if res.Handled && res.Error == nil && a.planMode.active {
+		parts := strings.Fields(input)
+		switch strings.ToLower(parts[0]) {
+		case "/new", "/clear":
+			a.planMode = planMode{}
+		case "/resume", "/sessions":
+			if len(parts) > 1 {
+				a.planMode = planMode{}
+			}
+		}
+		if a.Session.ID() != previousSession {
+			a.planMode = planMode{}
+		}
+	}
+	return res
 }
 
 // Runs provider round-trips until tools stop, bounded by the loop guard.
@@ -652,7 +685,7 @@ func (a *AgentLoop) streamResponse(ctx context.Context, m *turnMetrics) error {
 	// the tool result already carries the halt wording, and the exit funnel
 	// fires TurnEnd, not StopFailure.
 	if errors.Is(err, errTurnHalted) {
-		if !m.finalizeAt.IsZero() {
+		if !m.finalizeAt.IsZero() || a.planMode.active {
 			return ErrTurnIncomplete
 		}
 		return nil
@@ -737,6 +770,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		if final {
 			history = append(history, provider.Message{Role: "user", Content: deadlineSummary})
 		}
+		history = a.planRequestHistory(history)
 		m.addPromptTokens(history)
 
 		var ch <-chan provider.StreamChunk
@@ -766,7 +800,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		toolArgBufs := make(map[string]*strings.Builder)
 
 		var roundDone <-chan struct{}
-		if !m.finalizeAt.IsZero() {
+		if !m.finalizeAt.IsZero() || a.planMode.active {
 			roundDone = roundCtx.Done()
 		}
 		var streamErr error
@@ -868,7 +902,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			m.truncations++
 		}
 
-		if (final && len(toolCalls) > 0) || (!m.finalizeAt.IsZero() && len(toolCalls) == 0 &&
+		if (final && len(toolCalls) > 0) || ((!m.finalizeAt.IsZero() || a.planMode.active) && len(toolCalls) == 0 &&
 			(strings.TrimSpace(fullResponse.String()) == "" || isTruncationFinish(finishReason))) {
 			a.keepPartialAssistant(fullResponse.String(), toolCalls, fullReasoning.String())
 			return ErrTurnIncomplete
@@ -891,6 +925,10 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		})
 
 		if len(toolCalls) == 0 {
+			if a.planMode.active {
+				a.terminalResponse, a.terminalResponseSet = fullResponse.String(), true
+				return nil
+			}
 			if len(pendingEdits) > 0 {
 				if m.editReminderSent {
 					return ErrTurnIncomplete
@@ -928,7 +966,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 				Content: fmt.Sprintf("Stopped: %v", err),
 			})
 			a.emit(LoopEvent{Kind: EventError, Text: err.Error()})
-			if !m.finalizeAt.IsZero() {
+			if !m.finalizeAt.IsZero() || a.planMode.active {
 				return ErrTurnIncomplete
 			}
 			return nil
@@ -1074,10 +1112,14 @@ func (a *AgentLoop) executeToolRound(ctx context.Context, toolCalls []provider.T
 		})
 
 		var tool tools.Tool
-		if !a.FocusedEdits || isFocusedEditTool(tc.Name) {
+		if a.modelToolAllowed(tc.Name) {
 			tool = a.ToolRegistry.Get(tc.Name)
 		}
 		if tool == nil {
+			if a.planMode.active {
+				entries = append(entries, &preparedToolCall{call: tc, result: tools.Result{Error: "tool unavailable in read-only planning mode"}})
+				continue
+			}
 			// No approval and no execution: the error result is final.
 			entries = append(entries, &preparedToolCall{call: tc, unknown: true})
 			continue
