@@ -193,6 +193,7 @@ type AgentLoop struct {
 	Approval       *tools.ApprovalGate
 	ContextManager *ContextManager
 	WorkspaceRoot  string
+	PromptProfile  PromptProfile
 	// Plan, when set, is rendered into the system prompt and updated by the
 	// plan tool.
 	Plan *tools.PlanStore
@@ -469,6 +470,7 @@ func (a *AgentLoop) EnsureSystemPrompt() {
 		provName = a.Registry.ActiveName()
 	}
 	opts := DefaultPromptOptions(a.WorkspaceRoot, provName, a.resolveModel())
+	opts.Profile = a.PromptProfile
 	opts.FocusedEdits = a.FocusedEdits
 	if !a.FocusedEdits {
 		if a.Plan != nil {
@@ -646,6 +648,7 @@ func (a *AgentLoop) handleSlashCommand(ctx context.Context, input string) Comman
 		Registry:       a.Registry,
 		ContextManager: a.ContextManager,
 		WorkspaceRoot:  a.WorkspaceRoot,
+		PromptProfile:  a.PromptProfile,
 		AskApproval:    ask,
 		ReviewWorker:   a.workerCommand,
 		RecoverRun:     a.recoveryCommand,

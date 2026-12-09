@@ -325,7 +325,7 @@ def model_relay(upstream, usage, openai_model=None, api_key=None):
 
 
 def harness_command(name, executable, state, endpoint, prompt, perrin_turn_timeout=None, perrin_go_edit_diagnostics=False,
-                    perrin_focused_edits=False):
+                    perrin_focused_edits=False, prompt_profile=None):
     if name == "perrin":
         config = state / "perrin.toml"
         diagnostics = "[tools]\ngo_edit_diagnostics = true\n" if perrin_go_edit_diagnostics else ""
@@ -340,6 +340,7 @@ def harness_command(name, executable, state, endpoint, prompt, perrin_turn_timeo
             "deny": ["shell_exec", "go_symbol", "go_rename"],
         }))
         deadline = ["--headless-turn-timeout", perrin_turn_timeout] if perrin_turn_timeout else []
+        profile = ["--prompt-profile", prompt_profile] if prompt_profile else []
         focus = []
         if perrin_focused_edits:
             focus.append("--headless-edit")
@@ -350,7 +351,7 @@ def harness_command(name, executable, state, endpoint, prompt, perrin_turn_timeo
             ):
                 focus.extend(["--headless-require-go-call", f"{path}:{caller}:{callee}"])
         return [
-            executable, *deadline, *focus, "--headless", "--new", "--config", str(config),
+            executable, *deadline, *focus, *profile, "--headless", "--new", "--config", str(config),
             "--policy", str(policy), "--provider", "benchmark", "--model", MODEL,
         ], json.dumps({"type": "user", "text": prompt}) + "\n"
 
@@ -408,6 +409,8 @@ def headless_observations(stdout):
 def trial(args, work, check_cache, arm, fixture_name, round_number, order):
     harness = "perrin" if arm == "candidate" else arm
     fixture = args.fixtures[fixture_name]
+    focused = harness == "perrin" and args.perrin_focused_edits and "blocker" not in fixture
+    prompt_profile = args.candidate_prompt_profile if arm == "candidate" else None
     seed = 4000 + round_number
     row = {
         "order": order, "attempt": round_number, "track": args.track,
@@ -422,6 +425,8 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
     }
     if args.candidate:
         row["arm"] = "baseline" if arm == "perrin" else "candidate"
+    if harness == "perrin":
+        row["prompt_profile"] = "focused" if focused else prompt_profile or "general"
     usage = ModelUsage(seed, honor_final_limit=harness == "perrin" and bool(args.perrin_turn_timeout))
     with tempfile.TemporaryDirectory(prefix=f"{order:02d}-{arm}-", dir=work) as trial_tmp:
         trial_dir = Path(trial_tmp)
@@ -435,7 +440,7 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
             command, std_input = harness_command(
                 harness, args.executables[arm], state, endpoint, fixture["prompt"],
                 args.perrin_turn_timeout, args.perrin_go_edit_diagnostics,
-                args.perrin_focused_edits and "blocker" not in fixture,
+                focused, prompt_profile,
             )
             started = time.monotonic()
             exit_code, stdout, stderr, timed_out = run_command(command, workspace, env, std_input)
@@ -466,7 +471,7 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
             )) / 1_000_000
     if harness == "perrin" and args.perrin_go_edit_diagnostics:
         row["perrin_go_edit_diagnostics"] = True
-    if harness == "perrin" and args.perrin_focused_edits and "blocker" not in fixture:
+    if focused:
         row["perrin_focused_edits"] = True
     if harness == "perrin" and args.perrin_turn_timeout:
         row["perrin_turn_timeout"] = args.perrin_turn_timeout
@@ -562,6 +567,7 @@ def main():
     parser.add_argument("--fixture", action="append")
     parser.add_argument("--candidate", type=Path, help="Compare two Perrin builds using counterbalanced pairs")
     parser.add_argument("--candidate-revision")
+    parser.add_argument("--candidate-prompt-profile", choices=("general", "lean"), help="Select the prompt for the candidate arm only")
     parser.add_argument("--require-focused-regression", action="store_true", help="Fail the pinned focused Qwen replay unless all six trials verify")
     parser.add_argument("--perrin-turn-timeout", help="Opt in to a shorter internal Perrin deadline inside the shared wall limit")
     parser.add_argument("--perrin-go-edit-diagnostics", action="store_true", help="Enable Perrin's automatic Go edit check")
@@ -599,6 +605,10 @@ def main():
 
     if args.candidate and args.only_harness not in (None, ["perrin"]):
         parser.error("--candidate compares Perrin builds only")
+    if args.candidate_prompt_profile and not args.candidate:
+        parser.error("--candidate-prompt-profile requires --candidate")
+    if args.candidate_prompt_profile == "lean" and args.perrin_focused_edits:
+        parser.error("the lean candidate and focused edits are separate prompt profiles")
     harnesses = ("perrin", "candidate") if args.candidate else (args.only_harness or HARNESS_NAMES)
     if args.suite == "held-out" and not set(harnesses) <= {"perrin", "candidate"}:
         parser.error("the held-out suite requires --only-harness perrin or --candidate")
