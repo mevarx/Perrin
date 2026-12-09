@@ -40,6 +40,7 @@ type PromptOptions struct {
 	Provider       string
 	Model          string
 	FocusedEdits   bool
+	planning       bool
 	// Plan is the agent-authored checklist rendered by the plan tool. It is
 	// placed before untrusted context, because the assistant itself wrote it.
 	Plan string
@@ -141,7 +142,9 @@ func BuildSystemPrompt(projectContext, globalContext string) string {
 func BuildSystemPromptWithOptions(opts PromptOptions) string {
 	var sb strings.Builder
 
-	if opts.FocusedEdits {
+	if opts.planning {
+		sb.WriteString(planningPrompt)
+	} else if opts.FocusedEdits {
 		sb.WriteString(focusedEditPrompt)
 	} else {
 		sb.WriteString(baseSystemPrompt)

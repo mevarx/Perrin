@@ -26,6 +26,84 @@ type headlessScriptProvider struct {
 	specs   [][]provider.ToolSpec
 }
 
+func TestHeadlessPlanDraftAndApply(t *testing.T) {
+	for _, applyAllowed := range []bool{true, false} {
+		name := "apply allowed"
+		if !applyAllowed {
+			name = "apply denied by policy"
+		}
+		t.Run(name, func(t *testing.T) {
+			write := provider.ToolCall{ID: "write", Name: "file_write", Args: json.RawMessage(`{"path":"result.txt","content":"done"}`)}
+			blockedWrite := write
+			blockedWrite.ID = "blocked-write"
+			read := provider.ToolCall{ID: "read", Name: "file_read", Args: json.RawMessage(`{"path":"source.txt"}`)}
+			p := &headlessScriptProvider{scripts: [][]provider.StreamChunk{
+				{{ToolCalls: []provider.ToolCall{read, blockedWrite}}},
+				{{Delta: "Write the agreed result to result.txt.", Done: true}},
+				{{ToolCalls: []provider.ToolCall{write}}},
+				{{Delta: "Finished.", Done: true}},
+			}}
+			policy := headlessPolicy{AutoApprove: []string{"file_write"}}
+			if !applyAllowed {
+				policy.Deny = []string{"file_write"}
+			}
+			loop := newHeadlessLoop(t, p, newHeadlessApprovalGate(policy))
+			if err := os.WriteFile(filepath.Join(loop.WorkspaceRoot, "source.txt"), []byte("workspace evidence"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, tool := range []tools.Tool{
+				&tools.FileReadTool{WorkspaceRoot: loop.WorkspaceRoot},
+				&tools.FileWriteTool{WorkspaceRoot: loop.WorkspaceRoot},
+			} {
+				if err := loop.ToolRegistry.Register(tool); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			input := strings.NewReader("{\"type\":\"user\",\"text\":\"/plan Produce a result\"}\n{\"type\":\"user\",\"text\":\"/plan apply\"}\n")
+			if err := runHeadless(t.Context(), input, &out, loop); err != nil {
+				t.Fatal(err)
+			}
+			for _, wanted := range []string{"workspace evidence", "tool unavailable in read-only planning mode", "A plan is ready"} {
+				if !strings.Contains(out.String(), wanted) {
+					t.Fatalf("missing %q from headless transcript:\n%s", wanted, &out)
+				}
+			}
+			if len(p.specs) != 4 || len(p.specs[0]) != 1 || p.specs[0][0].Name != "file_read" {
+				t.Fatalf("unexpected planning tool schemas: %+v", p.specs)
+			}
+			if !slices.ContainsFunc(loop.Session.History(), func(m provider.Message) bool {
+				return m.Role == "user" && strings.Contains(m.Content, "Produce a result") && strings.Contains(m.Content, "Write the agreed result")
+			}) {
+				t.Fatal("implementation turn missing the user's goal or reviewed plan")
+			}
+			data, err := os.ReadFile(filepath.Join(loop.WorkspaceRoot, "result.txt"))
+			if applyAllowed && (err != nil || string(data) != "done") {
+				t.Fatalf("approved implementation result = %q, %v", data, err)
+			}
+			if !applyAllowed && !os.IsNotExist(err) {
+				t.Fatalf("a denied write reached the workspace: %v", err)
+			}
+		})
+	}
+}
+
+func TestHeadlessPlanCannotApplyInterruptedDraft(t *testing.T) {
+	p := &headlessScriptProvider{scripts: [][]provider.StreamChunk{
+		{{Delta: "A complete plan", Done: true}},
+		{{Delta: "A partial revision", FinishReason: "length", Done: true}},
+	}}
+	loop := newHeadlessLoop(t, p, nil)
+	var out bytes.Buffer
+	input := strings.NewReader("{\"type\":\"user\",\"text\":\"/plan Update docs\"}\n{\"type\":\"user\",\"text\":\"Revise the plan\"}\n{\"type\":\"user\",\"text\":\"/plan apply\"}\n")
+	if err := runHeadless(t.Context(), input, &out, loop); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.specs) != 2 || !strings.Contains(out.String(), `"status":"incomplete"`) || !strings.Contains(out.String(), "draft a complete plan") {
+		t.Fatalf("interrupted draft was not rejected:\n%s", &out)
+	}
+}
+
 func (p *headlessScriptProvider) Name() string { return "headless-script" }
 
 func (p *headlessScriptProvider) Models(context.Context) ([]string, error) {

@@ -29,6 +29,7 @@ type CommandContext struct {
 	Hooks *hooks.Runner
 	// Plan, when set, is restated in the compaction summary prompt.
 	Plan         *tools.PlanStore
+	PlanMode     func(string) CommandResult
 	ReviewWorker func(context.Context, []string)
 	RecoverRun   func([]string) CommandResult
 
@@ -49,12 +50,13 @@ func (c CommandContext) Context() context.Context {
 
 // CommandResult represents the outcome of executing a command.
 type CommandResult struct {
-	Handled bool
-	Output  string
-	Error   error
-	Exit    bool
-	Tool    string
-	Data    json.RawMessage
+	Handled     bool
+	Output      string
+	Error       error
+	Exit        bool
+	Tool        string
+	Data        json.RawMessage
+	modelPrompt string
 }
 
 // CommandSpec is one entry in the slash-command registry: the metadata the
@@ -103,6 +105,17 @@ func init() {
 			Description: "Show current token usage and message count",
 			Usage:       "/stats",
 			Handle:      handleStats,
+		},
+		{
+			Name:        "/plan",
+			Description: "Draft a read-only plan and choose when to implement it",
+			Usage:       "/plan [goal | status | apply | off]",
+			Handle: func(c CommandContext, arg string) CommandResult {
+				if c.PlanMode == nil {
+					return CommandResult{Handled: true, Error: errors.New("planning mode requires a running Perrin session")}
+				}
+				return c.PlanMode(arg)
+			},
 		},
 		{
 			Name:        "/new",
