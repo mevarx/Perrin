@@ -73,6 +73,8 @@ The [first roadmap baseline](../benchmarks/live/results/2026-12-09-roadmap-basel
 
 In the [paired prompt comparison](../benchmarks/live/results/2026-12-09-lean-paired.md), the same Perrin build verified two of four held-out Qwen tasks with `--prompt-profile lean` and one of four with the general profile.
 
+The [budget calibration](../benchmarks/live/results/2026-12-10-budget-calibration.md) measured one Qwen pair for budget hints and another for fixed and adaptive final-response reserves. Both reserve settings verified the small edit under the same deadline.
+
 ## Reporting requirements
 
 Record one row per attempt. Keep the fixture manifest and exact prompts with the report.

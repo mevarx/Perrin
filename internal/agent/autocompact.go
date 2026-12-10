@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/mevarx/Perrin/internal/provider"
 )
@@ -56,7 +57,7 @@ func (a *AgentLoop) autoCompactDue(history []provider.Message) bool {
 // autoCompactNow runs at most one automatic pass and persists it. force skips
 // the threshold check: a provider overflow proves the window is smaller than
 // the local estimate assumed. It reports whether history changed.
-func (a *AgentLoop) autoCompactNow(ctx context.Context, force bool) bool {
+func (a *AgentLoop) autoCompactNow(ctx context.Context, force bool, budget *turnBudget) bool {
 	cm := a.ContextManager
 	if cm == nil || !cm.AutoCompact || a.Session == nil || a.Registry == nil {
 		return false
@@ -73,6 +74,9 @@ func (a *AgentLoop) autoCompactNow(ctx context.Context, force bool) bool {
 	var p provider.Provider
 	if resolved, _, err := a.resolveProvider(); err == nil {
 		p = resolved
+		if budget.limit > 0 {
+			p = compactionBudgetProvider{Provider: p, budget: budget}
+		}
 	}
 
 	// PreCompact/PostCompact wrap the summary request. The trigger rides
@@ -137,6 +141,16 @@ func autoCompactNotice(outcome AutoCompactOutcome) string {
 // round. A second overflow falls through to truncation and is never looped.
 const maxOverflowRecoveries = 1
 
+func (a *AgentLoop) prepareTurnRequest(ctx context.Context, history []provider.Message, m *turnMetrics) ([]provider.Message, error) {
+	history = a.planRequestHistory(history)
+	history = m.budget.requestHistory(history, m.started, time.Now(), a.ContextManager)
+	if err := m.budget.beginRequest(ctx); err != nil {
+		return nil, err
+	}
+	m.addPromptTokens(history)
+	return history, nil
+}
+
 // openStream opens one provider request, recovering from a context-overflow
 // rejection by compacting and retrying the same round. Any other failure is
 // returned as a stream error. The second overflow falls back to the existing
@@ -144,7 +158,11 @@ const maxOverflowRecoveries = 1
 func (a *AgentLoop) openStream(ctx context.Context, p provider.Provider, model string, history []provider.Message, m *turnMetrics) (<-chan provider.StreamChunk, error) {
 	recoveries := 0
 	for {
-		ch, err := p.Stream(ctx, model, history, a.toolSpecsAsProvider())
+		request, err := a.prepareTurnRequest(ctx, history, m)
+		if err != nil {
+			return nil, err
+		}
+		ch, err := p.Stream(ctx, model, request, a.toolSpecsAsProvider())
 		if err == nil {
 			return ch, nil
 		}
@@ -164,8 +182,7 @@ func (a *AgentLoop) openStream(ctx context.Context, p provider.Provider, model s
 				return nil, fmt.Errorf("stream error: %w", err)
 			}
 			a.emit(LoopEvent{Kind: EventNotice, Text: fmt.Sprintf("[Context overflow again after automatic compaction: dropped %d earlier turns and retried once with truncated history.]", dropped)})
-			history = a.planRequestHistory(truncated)
-			m.addPromptTokens(history)
+			history = truncated
 			continue
 		}
 
@@ -173,7 +190,7 @@ func (a *AgentLoop) openStream(ctx context.Context, p provider.Provider, model s
 		changed := false
 		if a.ContextManager != nil && a.ContextManager.AutoCompact {
 			a.emit(LoopEvent{Kind: EventNotice, Text: "[Context overflow: compacting history and retrying the request once.]"})
-			changed = a.autoCompactNow(ctx, true)
+			changed = a.autoCompactNow(ctx, true, &m.budget)
 			if !changed {
 				a.emit(LoopEvent{Kind: EventNotice, Text: "[Context overflow: no older turns could be compacted; falling back to truncation.]"})
 			}
@@ -192,7 +209,6 @@ func (a *AgentLoop) openStream(ctx context.Context, p provider.Provider, model s
 			a.emit(LoopEvent{Kind: EventNotice, Text: "[Context overflow: history is already minimal, so the request was not retried.]"})
 			return nil, fmt.Errorf("stream error: %w", err)
 		}
-		history = a.planRequestHistory(truncated)
-		m.addPromptTokens(history)
+		history = truncated
 	}
 }

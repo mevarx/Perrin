@@ -210,6 +210,12 @@ type AgentLoop struct {
 	VerifyTimeout time.Duration
 	// TurnTimeout is an opt-in wall budget for each admitted headless turn.
 	TurnTimeout time.Duration
+	// MaxTurnRequests counts logical provider requests in one primary turn.
+	MaxTurnRequests int
+	// TurnBudgetHints adds current budget estimates to requests only.
+	TurnBudgetHints bool
+	// AdaptiveFinalReserve estimates the time needed for deadline finalization.
+	AdaptiveFinalReserve bool
 	// FocusedEdits exposes only file tools to the model in a headless session.
 	FocusedEdits bool
 	// EditContextFiles are user-selected files read when each turn starts.
@@ -514,10 +520,16 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 	// One record per turn, slash command or model turn: the profile must be
 	// measured from before the work so compaction and retry deltas are right.
 	m := newTurnMetrics(a)
+	m.budget = turnBudget{limit: a.MaxTurnRequests, hints: a.TurnBudgetHints}
 	if a.TurnTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = a.startTurnDeadline(ctx, m)
 		defer cancel()
+	}
+	m.budget.deadline, _ = ctx.Deadline()
+	if a.TurnTimeout > 0 || a.MaxTurnRequests > 0 {
+		a.Session.startTrackingTurnFiles()
+		m.verification = VerifySkipped
 	}
 
 	// modelTurn marks a turn that reaches the provider stream. Only those
@@ -534,7 +546,7 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 	// front-end acts on.
 	defer func() {
 		var progress *TurnProgress
-		if !m.finalizeAt.IsZero() {
+		if !m.finalizeAt.IsZero() || a.MaxTurnRequests > 0 {
 			progress = a.turnProgress(m)
 			if context.Cause(ctx) == ErrTurnDeadline && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
 				err = ErrTurnDeadline
@@ -617,7 +629,7 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 	a.fireTurnStartHook(ctx)
 	if err := a.prepareEditContext(ctx, m); err != nil {
 		if errors.Is(err, errTurnHalted) {
-			if a.TurnTimeout > 0 {
+			if a.TurnTimeout > 0 || a.MaxTurnRequests > 0 {
 				return ErrTurnIncomplete
 			}
 			return nil
@@ -688,7 +700,7 @@ func (a *AgentLoop) streamResponse(ctx context.Context, m *turnMetrics) error {
 	// the tool result already carries the halt wording, and the exit funnel
 	// fires TurnEnd, not StopFailure.
 	if errors.Is(err, errTurnHalted) {
-		if !m.finalizeAt.IsZero() || a.planMode.active {
+		if !m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active {
 			return ErrTurnIncomplete
 		}
 		return nil
@@ -722,6 +734,9 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		// must not absorb steering it will never send.
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if m.budget.limit > 0 && m.budget.used >= m.budget.limit {
+			return ErrTurnRequestBudget
 		}
 
 		// A round boundary is the only place steering enters the request.
@@ -758,7 +773,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			roundCtx, stopRound = context.WithDeadline(ctx, m.finalizeAt)
 		}
 		if !final {
-			a.autoCompactNow(roundCtx, false)
+			a.autoCompactNow(roundCtx, false, &m.budget)
 		}
 
 		// Truncation happens here, once, for every UI.
@@ -773,12 +788,13 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		if final {
 			history = append(history, provider.Message{Role: "user", Content: deadlineSummary})
 		}
-		history = a.planRequestHistory(history)
-		m.addPromptTokens(history)
-
+		roundStarted := time.Now()
 		var ch <-chan provider.StreamChunk
 		if final {
-			ch, err = a.openDeadlineSummary(roundCtx, p, model, history)
+			history, err = a.prepareTurnRequest(roundCtx, history, m)
+			if err == nil {
+				ch, err = a.openDeadlineSummary(roundCtx, p, model, history)
+			}
 		} else {
 			ch, err = a.openStream(roundCtx, p, model, history, m)
 		}
@@ -807,6 +823,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			roundDone = roundCtx.Done()
 		}
 		var streamErr error
+		var firstOutput time.Time
 	readStream:
 		for {
 			var chunk provider.StreamChunk
@@ -822,6 +839,10 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			if chunk.Err != nil {
 				streamErr = chunk.Err
 				break
+			}
+			if a.AdaptiveFinalReserve && firstOutput.IsZero() &&
+				(chunk.Delta != "" || chunk.Reasoning != "" || len(chunk.ToolCalls) > 0 || chunk.ToolCallDelta != nil) {
+				firstOutput = time.Now()
 			}
 
 			if chunk.Usage != nil {
@@ -901,11 +922,14 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			m.addUsage(roundUsage)
 		}
 		m.addCompletion(fullResponse.String(), fullReasoning.String())
+		if a.AdaptiveFinalReserve && !final && !firstOutput.IsZero() {
+			a.updateFinalReserve(m, roundStarted, firstOutput, time.Now(), roundUsage.CompletionTokens, fullResponse.String(), fullReasoning.String(), toolCalls)
+		}
 		if isTruncationFinish(finishReason) {
 			m.truncations++
 		}
 
-		if (final && len(toolCalls) > 0) || ((!m.finalizeAt.IsZero() || a.planMode.active) && len(toolCalls) == 0 &&
+		if (final && len(toolCalls) > 0) || ((!m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active) && len(toolCalls) == 0 &&
 			(strings.TrimSpace(fullResponse.String()) == "" || isTruncationFinish(finishReason))) {
 			a.keepPartialAssistant(fullResponse.String(), toolCalls, fullReasoning.String())
 			return ErrTurnIncomplete
@@ -953,7 +977,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			// Post-turn maintenance: keep the window inside the compaction
 			// threshold before the next user message arrives.
 			if m.finalizeAt.IsZero() {
-				a.autoCompactNow(ctx, false)
+				a.autoCompactNow(ctx, false, &m.budget)
 			}
 			return nil
 		}
@@ -969,7 +993,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 				Content: fmt.Sprintf("Stopped: %v", err),
 			})
 			a.emit(LoopEvent{Kind: EventError, Text: err.Error()})
-			if !m.finalizeAt.IsZero() || a.planMode.active {
+			if !m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active {
 				return ErrTurnIncomplete
 			}
 			return nil

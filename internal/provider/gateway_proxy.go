@@ -255,7 +255,8 @@ func (p *GatewayProxyProvider) StreamFinal(ctx context.Context, model string, hi
 }
 
 func (p *GatewayProxyProvider) stream(ctx context.Context, model string, history []Message, tools []ToolSpec, final bool) (<-chan StreamChunk, error) {
-	baseURL := strings.TrimRight(p.snapshotCfg().BaseURL, "/")
+	cfg := p.snapshotCfg()
+	baseURL := strings.TrimRight(cfg.BaseURL, "/")
 	url := baseURL + "/chat/completions"
 
 	payload := map[string]interface{}{
@@ -272,6 +273,16 @@ func (p *GatewayProxyProvider) stream(ctx context.Context, model string, history
 	}
 	if final {
 		payload["max_tokens"] = 96
+	}
+	if p.name == "openai" && cfg.ReasoningEffort != "" {
+		if finalEffort := openAIFinalEffort(model); finalEffort != "" {
+			payload["reasoning_effort"] = cfg.ReasoningEffort
+			if final {
+				payload["reasoning_effort"] = finalEffort
+				delete(payload, "max_tokens")
+				payload["max_completion_tokens"] = 96
+			}
+		}
 	}
 
 	if p.streamUsage {

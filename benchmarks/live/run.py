@@ -181,6 +181,7 @@ class ModelUsage:
         self.seed = seed
         self.honor_final_limit = honor_final_limit
         self.requests = 0
+        self.final_requests = 0
         self.errors = 0
         self.prompt_tokens = 0
         self.completion_tokens = 0
@@ -243,7 +244,8 @@ def model_handler(upstream, usage, openai_model=None, api_key=None):
                 return
             request = json.loads(self.rfile.read(size))
             requested_max = request.pop("max_completion_tokens", request.get("max_tokens"))
-            if usage.honor_final_limit and request.get("tool_choice") == "none" and isinstance(requested_max, int) and requested_max > 0:
+            final = request.get("tool_choice") == "none"
+            if usage.honor_final_limit and final and isinstance(requested_max, int) and requested_max > 0:
                 limit = min(limit, requested_max)
             headers = {"Content-Type": "application/json"}
             if openai_model:
@@ -265,6 +267,7 @@ def model_handler(upstream, usage, openai_model=None, api_key=None):
                 headers=headers,
             )
             usage.requests += 1
+            usage.final_requests += int(final)
             reported_before = usage.reports
             completed_before = usage.completion_tokens
             try:
@@ -325,7 +328,7 @@ def model_relay(upstream, usage, openai_model=None, api_key=None):
 
 
 def harness_command(name, executable, state, endpoint, prompt, perrin_turn_timeout=None, perrin_go_edit_diagnostics=False,
-                    perrin_focused_edits=False, prompt_profile=None):
+                    perrin_focused_edits=False, prompt_profile=None, perrin_flags=()):
     if name == "perrin":
         config = state / "perrin.toml"
         diagnostics = "[tools]\ngo_edit_diagnostics = true\n" if perrin_go_edit_diagnostics else ""
@@ -351,7 +354,7 @@ def harness_command(name, executable, state, endpoint, prompt, perrin_turn_timeo
             ):
                 focus.extend(["--headless-require-go-call", f"{path}:{caller}:{callee}"])
         return [
-            executable, *deadline, *focus, *profile, "--headless", "--new", "--config", str(config),
+            executable, *deadline, *focus, *profile, *perrin_flags, "--headless", "--new", "--config", str(config),
             "--policy", str(policy), "--provider", "benchmark", "--model", MODEL,
         ], json.dumps({"type": "user", "text": prompt}) + "\n"
 
@@ -427,6 +430,17 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
         row["arm"] = "baseline" if arm == "perrin" else "candidate"
     if harness == "perrin":
         row["prompt_profile"] = "focused" if focused else prompt_profile or "general"
+    perrin_flags = []
+    if harness == "perrin":
+        hints = args.perrin_budget_hints or (arm == "candidate" and args.candidate_budget_hints)
+        reserve = args.candidate_final_reserve if arm == "candidate" else "fixed"
+        if hints:
+            perrin_flags.append("--headless-budget-hints")
+        if args.perrin_max_requests:
+            perrin_flags.extend(("--headless-max-requests", str(args.perrin_max_requests)))
+        if reserve == "adaptive":
+            perrin_flags.extend(("--headless-final-reserve", reserve))
+        row.update(budget_hints=hints, final_reserve=reserve, perrin_max_requests=args.perrin_max_requests)
     usage = ModelUsage(seed, honor_final_limit=harness == "perrin" and bool(args.perrin_turn_timeout))
     with tempfile.TemporaryDirectory(prefix=f"{order:02d}-{arm}-", dir=work) as trial_tmp:
         trial_dir = Path(trial_tmp)
@@ -440,7 +454,7 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
             command, std_input = harness_command(
                 harness, args.executables[arm], state, endpoint, fixture["prompt"],
                 args.perrin_turn_timeout, args.perrin_go_edit_diagnostics,
-                focused, prompt_profile,
+                focused, prompt_profile, perrin_flags,
             )
             started = time.monotonic()
             exit_code, stdout, stderr, timed_out = run_command(command, workspace, env, std_input)
@@ -458,7 +472,8 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
 
     row.update({
         "exit_code": exit_code, "provider_requests": usage.requests, "provider_errors": usage.errors,
-        "provider_usage_reports": usage.reports, "budget_exhausted": usage.budget_blocked,
+        "provider_usage_reports": usage.reports, "provider_final_requests": usage.final_requests,
+        "budget_exhausted": usage.budget_blocked or terminal_status == "budget_exhausted",
         "prompt_tokens": usage.prompt_tokens if usage.reports == usage.requests and usage.requests else None,
         "completion_tokens": usage.completion_tokens if usage.reports == usage.requests and usage.requests else None,
         "verification": result, "verification_detail": detail,
@@ -475,7 +490,7 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
         row["perrin_focused_edits"] = True
     if harness == "perrin" and args.perrin_turn_timeout:
         row["perrin_turn_timeout"] = args.perrin_turn_timeout
-    require_terminal = harness == "perrin" and (args.perrin_turn_timeout or args.candidate or args.suite == "held-out")
+    require_terminal = harness == "perrin" and (args.perrin_turn_timeout or args.perrin_max_requests or args.candidate or args.suite == "held-out")
     scored_terminal = terminal_status if require_terminal else None
 
     if result != "integrity_failure":
@@ -483,6 +498,8 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
             result, detail = "timeout", "harness exceeded its configured deadline"
         elif usage.budget_blocked:
             result, detail = "tool_error", "shared inference budget exhausted"
+        elif scored_terminal == "budget_exhausted":
+            result, detail = "tool_error", "Perrin's request budget exhausted"
         elif require_terminal and scored_terminal != "completed":
             result, detail = "tool_error", f"headless turn ended as {scored_terminal or 'missing terminal record'}"
         elif usage.requests == 0 or (usage.errors and scored_terminal != "completed"):
@@ -568,8 +585,12 @@ def main():
     parser.add_argument("--candidate", type=Path, help="Compare two Perrin builds using counterbalanced pairs")
     parser.add_argument("--candidate-revision")
     parser.add_argument("--candidate-prompt-profile", choices=("general", "lean"), help="Select the prompt for the candidate arm only")
+    parser.add_argument("--candidate-budget-hints", action="store_true", help="Show the model budget in the candidate arm only")
+    parser.add_argument("--candidate-final-reserve", choices=("fixed", "adaptive"), default="fixed", help="Set the candidate's final-response time reserve")
     parser.add_argument("--require-focused-regression", action="store_true", help="Fail the pinned focused Qwen replay unless all six trials verify")
     parser.add_argument("--perrin-turn-timeout", help="Opt in to a shorter internal Perrin deadline inside the shared wall limit")
+    parser.add_argument("--perrin-budget-hints", action="store_true", help="Show the model budget in all Perrin arms")
+    parser.add_argument("--perrin-max-requests", type=int, choices=range(MAX_REQUESTS + 1), default=0, help="Set Perrin's request cap alongside the shared relay limit")
     parser.add_argument("--perrin-go-edit-diagnostics", action="store_true", help="Enable Perrin's automatic Go edit check")
     parser.add_argument("--perrin-focused-edits", action="store_true", help="Focus Perrin on file tools and preload Go files named in the task")
     parser.add_argument("--only-harness", choices=HARNESS_NAMES, action="append")
@@ -607,6 +628,8 @@ def main():
         parser.error("--candidate compares Perrin builds only")
     if args.candidate_prompt_profile and not args.candidate:
         parser.error("--candidate-prompt-profile requires --candidate")
+    if (args.candidate_budget_hints or args.candidate_final_reserve != "fixed") and not args.candidate:
+        parser.error("candidate budget options require --candidate")
     if args.candidate_prompt_profile == "lean" and args.perrin_focused_edits:
         parser.error("the lean candidate and focused edits are separate prompt profiles")
     harnesses = ("perrin", "candidate") if args.candidate else (args.only_harness or HARNESS_NAMES)
@@ -633,6 +656,7 @@ def main():
         harnesses == ["perrin"] and args.suite == "original" and not args.fixture
         and args.attempts == 3 and args.schedule_seed == 1729 and args.perrin_turn_timeout == "178s"
         and args.perrin_focused_edits and args.perrin_go_edit_diagnostics and not args.openai
+        and not args.perrin_budget_hints and not args.perrin_max_requests
         and args.model_id == "Qwen3.5-4B-Q4_K_M" and args.model_sha256 == QWEN_4B_SHA256
         and args.runtime_version == "llama.cpp b12973 (59b716523)"
     ):

@@ -49,6 +49,7 @@ type turnMetrics struct {
 	provider         string
 	model            string
 	finalizeAt       time.Time
+	budget           turnBudget
 	verification     VerificationStatus
 	goEdits          map[string]struct{}
 	goEditErrors     bool

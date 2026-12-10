@@ -436,6 +436,8 @@ a turn opens implicitly with its first record. `--policy <file>` takes
 approval is denied, and no code path can prompt. Invalid input is an error record
 and a non-zero exit.
 
+#### Headless turn budgets
+
 Use `--headless-turn-timeout 178s` to give each running turn a wall-clock
 budget. The timer starts when the turn leaves the queue. The default is zero.
 Once Perrin records a file edit, it reserves the last third of the budget, up
@@ -445,11 +447,26 @@ receive a 96-token summary limit and the same ordered schemas with
 `tool_choice: "none"`. Other providers receive a summary request without
 tool definitions.
 
+Use `--headless-budget-hints` to add a compact budget snapshot to the first
+primary model request and refresh it at time, request-count, and context
+thresholds. Each snapshot shows elapsed time, the time remaining before an
+active hard deadline, remaining requests when `--headless-max-requests` is
+set, and estimated headroom under Perrin's context budget. The snapshot is
+sent after the existing messages, outside the stable system prompt, and is
+ephemeral. Request limits count logical primary model calls, including
+overflow recovery and automatic summarization. HTTP retries and worker
+requests have separate accounting. The request limit resets per turn.
+
+`--headless-final-reserve adaptive` starts with the fixed reserve and updates
+it from time to first output and generation rate after successful requests.
+The estimate stays within half of the hard turn budget and at most one minute.
+The hard deadline still applies to the whole turn.
+
 Budgeted turns add a `status` to `turn_done`. It can be `completed`,
-`timed_out`, `incomplete`, or `cancelled`. The `progress` object reports
+`timed_out`, `incomplete`, `budget_exhausted`, or `cancelled`. The `progress` object reports
 `modified_files` acknowledged by Perrin's file tools during the turn and
 `verification_status` from the applicable automatic check. An absent check is
-`skipped`. A timeout or incomplete response ends the turn and leaves the
+`skipped`. A timeout, request limit, or incomplete response ends the turn and leaves the
 session ready to accept another request. Drivers can keep a slightly longer
 process watchdog to collect the final record.
 

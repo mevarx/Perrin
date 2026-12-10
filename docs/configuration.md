@@ -102,6 +102,22 @@ Anthropic (all v0.7.5):
 | `api_key_env` | string | per provider | Name of the environment variable holding the key. Only the name is stored. |
 | `default_model` | string | per provider | Model id sent when neither `--model` nor a resumed session selects one. |
 
+Set `reasoning_effort` to `low`, `medium`, or `high` in `[provider.openai]`
+or `[provider.anthropic]` to opt into a supported model's native effort control.
+Supported OpenAI IDs include `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`,
+and `gpt-5.2`. Anthropic supports `claude-opus-4-5`, `claude-opus-4-6`, and
+`claude-sonnet-4-6`. Dated snapshots of these IDs are supported. Other models
+use their provider defaults. This setting applies to requests from all Perrin
+interfaces that select the configured provider.
+
+```toml
+[provider.openai]
+reasoning_effort = "medium"
+
+[provider.anthropic]
+reasoning_effort = "low"
+```
+
 Built-in defaults:
 
 | Section | `base_url` | `api_key_env` | `default_model` |
@@ -327,6 +343,9 @@ the in-app picker (`Ctrl+T`).
 | `--new` | bool | `false` | v0.7.5 | Start a new session instead of auto-resuming. |
 | `--session` | string | `""` | v0.7.5 | Resume a specific session by ID (wins over workspace scoping; creates it if missing). |
 | `--headless` | bool | `false` | v0.7.5 | Drive the agent over a JSONL protocol on stdin/stdout; no TUI, no prompts. |
+| `--headless-budget-hints` | bool | `false` | — | Show the primary model elapsed time, configured limits, and estimated context headroom. |
+| `--headless-max-requests` | int | `0` | — | Cap logical provider requests per headless turn. The limit includes automatic compaction and context-overflow retries. |
+| `--headless-final-reserve` | string | `fixed` | — | Use `adaptive` with a headless turn timeout to estimate final-response time from observed latency and throughput. |
 | `--policy` | string | `""` | v0.7.5 | Path to an approval-policy JSON file for headless mode: `{"auto_approve":[…],"deny":[…]}`. Additive v0.8.0 fields: `"auto_approve_session": true` (never prompt; default off keeps deny-by-default) and `"dangerous_tools": […]`. Without a policy, every approval-gated call is denied. |
 | `--yolo` | bool | `false` | v0.8.0 | Yolo permission mode for this run (TUI, plain and headless alike): skip prompts for non-dangerous calls; dangerous calls are refused. The deny-list still applies. Overrides `[permissions] mode`. |
 | `--verbose`, `-v` | bool | `false` | v0.7.5 | Debug logging; also mirrors logs to stderr (persistent flag). |
