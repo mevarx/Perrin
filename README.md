@@ -94,6 +94,7 @@ perrin --provider ollama
 | `perrin` | Launch TUI and resume last workspace session |
 | `perrin --new` | Start a fresh session |
 | `perrin --provider <p> --model <m>` | Override provider and model for this run |
+| `perrin --prompt-profile lean` | Let the model choose when to plan, search, and verify |
 | `perrin --yolo` | Auto-approve safe calls; refuse dangerous calls |
 | `perrin --tui=false` | Plain terminal REPL |
 | `perrin --headless [--policy file] [--headless-turn-timeout d] [--headless-edit]` | JSONL protocol on stdin/stdout with optional policy, turn budget, and edit focus |
@@ -103,6 +104,11 @@ perrin --provider ollama
 | `perrin session export [id]` | Export transcript to Markdown or JSON |
 | `perrin auth copilot --client-id <id>` | GitHub Copilot OAuth device flow |
 | `perrin logs [-n 50] [-f]` | View or tail application logs |
+
+The lean profile applies to the primary agent for the current run in the TUI,
+plain mode, and headless JSONL. It leaves approvals and configured verification
+in effect. Perrin defaults to `--prompt-profile general`. In headless mode,
+`--headless-edit` selects the focused profile.
 
 ### In-Session Slash Commands
 

@@ -62,6 +62,7 @@ func Run(
 	hookRunner *hooks.Runner,
 	workers agent.WorkerSettings,
 	orchestration agent.OrchestrationConfig,
+	promptProfile agent.PromptProfile,
 ) error {
 	// Resolve the theme before any model exists: the style bag is global, so
 	// doing it here means the very first frame is already painted correctly.
@@ -75,6 +76,7 @@ func Run(
 
 	engine := agent.NewAgentLoop(registry, session, toolRegistry, approval)
 	engine.WorkspaceRoot = workspaceRoot
+	engine.PromptProfile = promptProfile
 	engine.GuardConfig = guardCfg
 	engine.ContextManager = agent.NewContextManager(maxContextTokens)
 	engine.ContextManager.AutoCompact = autoCompact

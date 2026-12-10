@@ -71,6 +71,8 @@ Before changing defaults, require 6/6 verified focused trials, passing CI and wo
 
 The [first roadmap baseline](../benchmarks/live/results/2026-12-09-roadmap-baseline.md) verified all six focused Qwen trials and one of the four general-profile held-out tasks.
 
+In the [paired prompt comparison](../benchmarks/live/results/2026-12-09-lean-paired.md), the same Perrin build verified two of four held-out Qwen tasks with `--prompt-profile lean` and one of four with the general profile.
+
 ## Reporting requirements
 
 Record one row per attempt. Keep the fixture manifest and exact prompts with the report.

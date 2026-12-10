@@ -21,9 +21,47 @@ import (
 // headlessScriptProvider replays one queued chunk slice per Stream call, so a
 // test can shape a whole turn without a network provider.
 type headlessScriptProvider struct {
-	mu      sync.Mutex
-	scripts [][]provider.StreamChunk
-	specs   [][]provider.ToolSpec
+	mu            sync.Mutex
+	scripts       [][]provider.StreamChunk
+	specs         [][]provider.ToolSpec
+	systemPrompts []string
+}
+
+func TestHeadlessLeanProfileSurvivesSessionAndPlanCommands(t *testing.T) {
+	p := &headlessScriptProvider{}
+	loop := newHeadlessLoop(t, p, nil)
+	loop.PromptProfile = agent.PromptProfileLean
+	loop.Session.SetSystemMessage("prompt loaded from the previous run")
+	if err := loop.ToolRegistry.Register(&tools.FileReadTool{WorkspaceRoot: loop.WorkspaceRoot}); err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.ToolRegistry.Register(&tools.PlanTool{Store: tools.NewPlanStore()}); err != nil {
+		t.Fatal(err)
+	}
+	var in bytes.Buffer
+	for _, input := range []string{"Start", "/clear", "After clear", "/new", "After new", "/plan Review the approach", "/plan apply"} {
+		if err := json.NewEncoder(&in).Encode(map[string]string{"type": "user", "text": input}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runHeadless(t.Context(), &in, io.Discard, loop); err != nil {
+		t.Fatal(err)
+	}
+	lean := "You are Perrin, a coding agent."
+	wanted := []string{lean, lean, lean, "You are Perrin in read-only planning mode.", lean}
+	if len(p.systemPrompts) != len(wanted) {
+		t.Fatalf("got %d provider requests, want %d", len(p.systemPrompts), len(wanted))
+	}
+	for i, prefix := range wanted {
+		if !strings.HasPrefix(p.systemPrompts[i], prefix) {
+			t.Errorf("request %d system prompt = %q, want prefix %q", i, p.systemPrompts[i], prefix)
+		}
+		if hasPlanTool := slices.ContainsFunc(p.specs[i], func(spec provider.ToolSpec) bool {
+			return spec.Name == "plan"
+		}); hasPlanTool != (prefix == lean) {
+			t.Errorf("request %d plan tool advertised = %t", i, hasPlanTool)
+		}
+	}
 }
 
 func TestHeadlessPlanDraftAndApply(t *testing.T) {
@@ -110,9 +148,14 @@ func (p *headlessScriptProvider) Models(context.Context) ([]string, error) {
 	return []string{"test-model"}, nil
 }
 
-func (p *headlessScriptProvider) Stream(_ context.Context, _ string, _ []provider.Message, specs []provider.ToolSpec) (<-chan provider.StreamChunk, error) {
+func (p *headlessScriptProvider) Stream(_ context.Context, _ string, history []provider.Message, specs []provider.ToolSpec) (<-chan provider.StreamChunk, error) {
 	p.mu.Lock()
 	p.specs = append(p.specs, slices.Clone(specs))
+	var systemPrompt string
+	if len(history) > 0 && history[0].Role == "system" {
+		systemPrompt = history[0].Content
+	}
+	p.systemPrompts = append(p.systemPrompts, systemPrompt)
 	var chunks []provider.StreamChunk
 	if len(p.scripts) > 0 {
 		chunks = p.scripts[0]

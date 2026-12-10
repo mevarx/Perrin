@@ -23,6 +23,7 @@ type CommandContext struct {
 	Registry       *provider.Registry
 	ContextManager *ContextManager
 	WorkspaceRoot  string
+	PromptProfile  PromptProfile
 	AskApproval    func(prompt string) bool
 	// Hooks, when set, runs the hook engine for commands that compact
 	// (PreCompact deny blocks /compact too). Nil means no hooks.
@@ -46,6 +47,12 @@ func (c CommandContext) Context() context.Context {
 		return c.Ctx
 	}
 	return context.Background()
+}
+
+func (c CommandContext) promptOptions(providerName string) PromptOptions {
+	opts := DefaultPromptOptions(c.WorkspaceRoot, providerName, c.Session.Model())
+	opts.Profile = c.PromptProfile
+	return opts
 }
 
 // CommandResult represents the outcome of executing a command.
@@ -290,7 +297,7 @@ func handleHelp(CommandContext, string) CommandResult {
 
 func handleClear(cmdCtx CommandContext, _ string) CommandResult {
 	cmdCtx.Session.Clear()
-	opts := DefaultPromptOptions(cmdCtx.WorkspaceRoot, cmdCtx.Registry.ActiveName(), cmdCtx.Session.Model())
+	opts := cmdCtx.promptOptions(cmdCtx.Registry.ActiveName())
 	opts.Scratchpad = cmdCtx.Session.Scratchpad()
 	cmdCtx.Session.AddMessage(provider.Message{
 		Role:    "system",
@@ -395,7 +402,7 @@ func handleNew(cmdCtx CommandContext, _ string) CommandResult {
 	}
 	cmdCtx.Session.Clear()
 	cmdCtx.Session.SetScratchpad("")
-	opts := DefaultPromptOptions(cmdCtx.WorkspaceRoot, cmdCtx.Registry.ActiveName(), cmdCtx.Session.Model())
+	opts := cmdCtx.promptOptions(cmdCtx.Registry.ActiveName())
 	cmdCtx.Session.AddMessage(provider.Message{
 		Role:    "system",
 		Content: BuildSystemPromptWithOptions(opts),
@@ -501,7 +508,7 @@ func handleProvider(cmdCtx CommandContext, arg string) CommandResult {
 	if nextModel != "" {
 		cmdCtx.Session.SetModel(nextModel)
 	}
-	opts := DefaultPromptOptions(cmdCtx.WorkspaceRoot, provName, cmdCtx.Session.Model())
+	opts := cmdCtx.promptOptions(provName)
 	opts.Scratchpad = cmdCtx.Session.Scratchpad()
 	cmdCtx.Session.SetSystemMessage(BuildSystemPromptWithOptions(opts))
 
@@ -593,7 +600,7 @@ func resumeSession(cmdCtx CommandContext, sessionID string) CommandResult {
 	}
 	// The stored transcript carries the prompt of the workspace it was recorded
 	// in; this process runs in a possibly different one, so rebuild it.
-	opts := DefaultPromptOptions(cmdCtx.WorkspaceRoot, cmdCtx.Registry.ActiveName(), cmdCtx.Session.Model())
+	opts := cmdCtx.promptOptions(cmdCtx.Registry.ActiveName())
 	opts.Scratchpad = cmdCtx.Session.Scratchpad()
 	cmdCtx.Session.SetSystemMessage(BuildSystemPromptWithOptions(opts))
 	return CommandResult{

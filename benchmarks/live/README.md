@@ -136,6 +136,10 @@ python3 benchmarks/live/run.py --suite held-out \
   --work "$BENCH_TOOL_DIR/work" --output "$BENCH_TOOL_DIR/paired-qwen.jsonl"
 ```
 
+To compare the prompt profiles in one build, use the same binary and revision
+for both arms and add `--candidate-prompt-profile lean`. The baseline uses the
+general profile. Each row records the profile it ran.
+
 Run the same pair schedule with a dated OpenAI Chat Completions model snapshot
 that supports tool calls. Replace the model flags with `--openai --model-id
 "$BENCH_FRONTIER_MODEL" --runtime-version 'OpenAI Chat Completions'`, export

@@ -49,6 +49,7 @@ var (
 	flagHeadless            bool
 	flagHeadlessTurnTimeout time.Duration
 	flagHeadlessEdit        bool
+	flagPromptProfile       string
 	flagHeadlessContext     []string
 	flagHeadlessRequired    []string
 	flagHeadlessGoCalls     []string
@@ -78,6 +79,7 @@ func main() {
 	rootCmd.Flags().BoolVar(&flagHeadless, "headless", false, "Drive the agent over a JSONL protocol on stdin/stdout (no TUI)")
 	rootCmd.Flags().DurationVar(&flagHeadlessTurnTimeout, "headless-turn-timeout", 0, "Wall-clock budget for each headless turn (0 disables)")
 	rootCmd.Flags().BoolVar(&flagHeadlessEdit, "headless-edit", false, "Focus a headless session on file tools and direct edits")
+	rootCmd.Flags().StringVar(&flagPromptProfile, "prompt-profile", string(agent.PromptProfileGeneral), "Primary agent prompt profile (general or lean)")
 	rootCmd.Flags().StringArrayVar(&flagHeadlessContext, "headless-context-file", nil, "Workspace file to read before each headless turn (repeatable)")
 	rootCmd.Flags().StringArrayVar(&flagHeadlessRequired, "headless-require-edit", nil, "Workspace file that must change before a focused edit turn completes (repeatable)")
 	rootCmd.Flags().StringArrayVar(&flagHeadlessGoCalls, "headless-require-go-call", nil, "Require an edited Go function to make a named call (path.go:caller:callee, repeatable)")
@@ -233,6 +235,16 @@ func setupLogging(verbose bool) (cleanup func(), err error) {
 }
 
 func runAgent(cmd *cobra.Command, args []string) error {
+	promptProfile := agent.PromptProfile(flagPromptProfile)
+	switch promptProfile {
+	case agent.PromptProfileGeneral:
+	case agent.PromptProfileLean:
+		if flagHeadlessEdit {
+			return fmt.Errorf("--prompt-profile lean cannot be combined with --headless-edit")
+		}
+	default:
+		return fmt.Errorf("unknown --prompt-profile %q: choose general or lean", flagPromptProfile)
+	}
 	if flagHeadlessTurnTimeout < 0 || (flagHeadlessTurnTimeout > 0 && !flagHeadless) {
 		return fmt.Errorf("--headless-turn-timeout requires headless mode and a nonnegative duration")
 	}
@@ -398,6 +410,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		sess = agent.NewSessionWithStore(newID, providerName, model, sessionStore)
 
 		opts := agent.DefaultPromptOptions(workspaceRoot, providerName, model)
+		opts.Profile = promptProfile
 		sysPrompt := agent.BuildSystemPromptWithOptions(opts)
 		sess.AddMessage(provider.Message{
 			Role:    "system",
@@ -523,6 +536,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 
 	loop := agent.NewAgentLoop(providerRegistry, sess, toolRegistry, approval)
 	loop.WorkspaceRoot = workspaceRoot
+	loop.PromptProfile = promptProfile
 	loop.GuardConfig = guardCfg
 	loop.ContextManager = agent.NewContextManager(cfg.Tools.MaxContextTokens)
 	loop.ContextManager.AutoCompact = cfg.Context.AutoCompact
@@ -568,7 +582,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 				sidebar.SessionTitle = rec.Title
 			}
 		}
-		return tui.Run(ctx, providerRegistry, sess, toolRegistry, approval, version, workspaceRoot, guardCfg, cfg.Tools.MaxContextTokens, cfg.Context.AutoCompact, cfg.Context.KeepRecentTokens, planStore, scratchpadStore, verifyCommand, verifyTimeout, cfg.Tools.VerifyRetryOnFailure, motion, theme, sidebar, hookRunner, workers, orchestration)
+		return tui.Run(ctx, providerRegistry, sess, toolRegistry, approval, version, workspaceRoot, guardCfg, cfg.Tools.MaxContextTokens, cfg.Context.AutoCompact, cfg.Context.KeepRecentTokens, planStore, scratchpadStore, verifyCommand, verifyTimeout, cfg.Tools.VerifyRetryOnFailure, motion, theme, sidebar, hookRunner, workers, orchestration, promptProfile)
 	}
 
 	return loop.Run(ctx)
