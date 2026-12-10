@@ -140,6 +140,13 @@ To compare the prompt profiles in one build, use the same binary and revision
 for both arms and add `--candidate-prompt-profile lean`. The baseline uses the
 general profile. Each row records the profile it ran.
 
+Use `--candidate-budget-hints --perrin-max-requests 6` to compare budget hints
+against the same request limit in both arms. Use `--candidate-final-reserve
+adaptive` in a separate pair to compare reserve policies under the same hard
+deadline. `--perrin-budget-hints` enables hints in both arms. Attempt rows record
+the profile, hints, request cap, reserve policy, and provider final-response
+request count.
+
 Run the same pair schedule with a dated OpenAI Chat Completions model snapshot
 that supports tool calls. Replace the model flags with `--openai --model-id
 "$BENCH_FRONTIER_MODEL" --runtime-version 'OpenAI Chat Completions'`, export

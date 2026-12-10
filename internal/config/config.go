@@ -592,7 +592,12 @@ func decodeConfig(data []byte, cfg *Config, path string) error {
 	if err := normalizePermissionMode(cfg); err != nil {
 		return fmt.Errorf("config file %s: %w", path, err)
 	}
-	for _, gateway := range allGateways(cfg.Provider) {
+	gateways := append(allGateways(cfg.Provider),
+		namedGateway{"mistral_vibe", cfg.Provider.MistralVibe},
+		namedGateway{"opencode_go", cfg.Provider.OpenCodeGo},
+		namedGateway{"commandcode", cfg.Provider.CommandCode},
+	)
+	for _, gateway := range gateways {
 		effort := gateway.cfg.ReasoningEffort
 		if effort == "" {
 			continue

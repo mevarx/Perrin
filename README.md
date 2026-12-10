@@ -110,6 +110,12 @@ plain mode, and headless JSONL. It leaves approvals and configured verification
 in effect. Perrin defaults to `--prompt-profile general`. In headless mode,
 `--headless-edit` selects the focused profile.
 
+In headless mode, `--headless-budget-hints` shows the model the available
+budget. For example, use `perrin --headless --headless-budget-hints
+--headless-turn-timeout 178s --headless-max-requests 6`. The optional
+`--headless-final-reserve adaptive` estimates time for the final response
+within the same deadline. [Headless budgets](docs/architecture.md#headless-turn-budgets)
+
 ### In-Session Slash Commands
 
 | Command | Purpose |

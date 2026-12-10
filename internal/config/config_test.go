@@ -8,6 +8,26 @@ import (
 	"testing"
 )
 
+func TestNativeReasoningEffortConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := decodeConfig([]byte("[provider.openai]\nreasoning_effort = 'high'\n[provider.anthropic]\nreasoning_effort = 'low'\n"), &cfg, "test.toml"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Provider.OpenAI.ReasoningEffort != "high" || cfg.Provider.Anthropic.ReasoningEffort != "low" {
+		t.Fatal("native effort did not load for both providers")
+	}
+	for _, source := range []string{
+		"[provider.openai]\nreasoning_effort = 'max'\n",
+		"[provider.custom.test]\nreasoning_effort = 'high'\n",
+		"[provider.opencode_go]\nreasoning_effort = 'low'\n",
+	} {
+		cfg := DefaultConfig()
+		if err := decodeConfig([]byte(source), &cfg, "test.toml"); err == nil {
+			t.Errorf("accepted unsupported configuration %q", source)
+		}
+	}
+}
+
 func TestDefaultConfig(t *testing.T) {
 	cfg := DefaultConfig()
 
