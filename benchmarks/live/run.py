@@ -37,6 +37,7 @@ TIMEOUT = 180
 HARNESS_NAMES = ("perrin", "pi", "omp")
 GIT_DATE = "2026-01-01T00:00:00Z"
 QWEN_4B_SHA256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+DELEGATION_INSTRUCTION = "If a delegation tool is available, ask one read-only worker to review the requested change before editing."
 OPENAI_ORIGIN = "https://api.openai.com"
 
 
@@ -379,6 +380,8 @@ def harness_command(name, executable, state, endpoint, prompt, perrin_turn_timeo
 
 def headless_observations(stdout):
     reads, checks = Counter(), Counter()
+    worker_reads = Counter()
+    workers = {}
     response = []
     terminal_status = None
     for line in stdout.splitlines():
@@ -401,12 +404,34 @@ def headless_observations(stdout):
                     checks[command] += 1
         elif kind == "notice" and (event.get("verification") or {}).get("command"):
             checks[event["verification"]["command"]] += 1
+        elif kind == "subagent_update":
+            worker = event["worker"]
+            tool = worker.get("ToolName")
+            if tool in {"file_read", "code_search"} and not worker.get("ToolFinished"):
+                try:
+                    args = json.loads(worker.get("ToolArgs") or "null")
+                except json.JSONDecodeError:
+                    args = None
+                worker_reads[tool, json.dumps(args, sort_keys=True)] += 1
+            if worker.get("Result"):
+                workers[worker["ID"], worker.get("AttemptID")] = worker["Result"].get("usage")
         elif kind == "turn_done":
             terminal_status = event.get("status")
-    return terminal_status, "".join(response), {
+    observations = {
         "read_calls": reads.total(), "repeated_read_calls": reads.total() - len(reads),
         "check_calls": checks.total(), "repeated_check_calls": checks.total() - len(checks),
     }
+    if workers or worker_reads:
+        usage = [report for report in workers.values() if report]
+        observations.update(
+            worker_attempts=len(workers), worker_read_calls=worker_reads.total(),
+            repeated_read_calls_including_workers=(reads + worker_reads).total() - len(reads.keys() | worker_reads.keys()),
+            shared_read_signatures=len(reads.keys() & worker_reads.keys()),
+            worker_prompt_tokens=sum(report["prompt_tokens"] for report in usage),
+            worker_completion_tokens=sum(report["completion_tokens"] for report in usage),
+            worker_usage_reported=bool(workers) and len(usage) == len(workers) and all(report["provider_reported"] for report in usage),
+        )
+    return terminal_status, "".join(response), observations
 
 
 def trial(args, work, check_cache, arm, fixture_name, round_number, order):
@@ -431,6 +456,12 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
     if harness == "perrin":
         row["prompt_profile"] = "focused" if focused else prompt_profile or "general"
     perrin_flags = []
+    prompt = fixture["prompt"]
+    if args.compare_delegation:
+        prompt += " " + DELEGATION_INSTRUCTION
+        row.update(orchestration=arm == "candidate", prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest())
+        if arm == "candidate":
+            perrin_flags.append("--orchestrate")
     if harness == "perrin":
         hints = args.perrin_budget_hints or (arm == "candidate" and args.candidate_budget_hints)
         reserve = args.candidate_final_reserve if arm == "candidate" else "fixed"
@@ -452,7 +483,7 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
         row["fixture_commit"] = baseline[0][0]
         with model_relay(args.upstream, usage, args.model_id if args.openai else None, args.api_key) as endpoint:
             command, std_input = harness_command(
-                harness, args.executables[arm], state, endpoint, fixture["prompt"],
+                harness, args.executables[arm], state, endpoint, prompt,
                 args.perrin_turn_timeout, args.perrin_go_edit_diagnostics,
                 focused, prompt_profile, perrin_flags,
             )
@@ -484,6 +515,12 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
             row["cost_usd"] = sum(count * price for count, price in zip(
                 (usage.prompt_tokens, usage.completion_tokens), args.token_prices,
             )) / 1_000_000
+        if row.get("worker_usage_reported"):
+            row["worker_cost_usd"] = sum(count * price for count, price in zip(
+                (row["worker_prompt_tokens"], row["worker_completion_tokens"]), args.token_prices,
+            )) / 1_000_000
+    elif not args.openai and row.get("worker_attempts"):
+        row["worker_cost_usd"] = 0
     if harness == "perrin" and args.perrin_go_edit_diagnostics:
         row["perrin_go_edit_diagnostics"] = True
     if focused:
@@ -584,6 +621,7 @@ def main():
     parser.add_argument("--fixture", action="append")
     parser.add_argument("--candidate", type=Path, help="Compare two Perrin builds using counterbalanced pairs")
     parser.add_argument("--candidate-revision")
+    parser.add_argument("--compare-delegation", action="store_true", help="Enable workers in the candidate and request a read-only review when available")
     parser.add_argument("--candidate-prompt-profile", choices=("general", "lean"), help="Select the prompt for the candidate arm only")
     parser.add_argument("--candidate-budget-hints", action="store_true", help="Show the model budget in the candidate arm only")
     parser.add_argument("--candidate-final-reserve", choices=("fixed", "adaptive"), default="fixed", help="Set the candidate's final-response time reserve")
@@ -626,6 +664,8 @@ def main():
 
     if args.candidate and args.only_harness not in (None, ["perrin"]):
         parser.error("--candidate compares Perrin builds only")
+    if args.compare_delegation and (not args.candidate or args.perrin_focused_edits):
+        parser.error("--compare-delegation requires paired non-focused Perrin runs")
     if args.candidate_prompt_profile and not args.candidate:
         parser.error("--candidate-prompt-profile requires --candidate")
     if (args.candidate_budget_hints or args.candidate_final_reserve != "fixed") and not args.candidate:

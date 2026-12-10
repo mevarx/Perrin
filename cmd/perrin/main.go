@@ -50,6 +50,7 @@ var (
 	flagHeadlessTurnTimeout time.Duration
 	flagHeadlessMaxRequests int
 	flagHeadlessBudgetHints bool
+	flagStructuredBlockers  bool
 	flagHeadlessReserve     string
 	flagHeadlessEdit        bool
 	flagPromptProfile       string
@@ -83,6 +84,7 @@ func main() {
 	rootCmd.Flags().DurationVar(&flagHeadlessTurnTimeout, "headless-turn-timeout", 0, "Wall-clock budget for each headless turn (0 disables)")
 	rootCmd.Flags().IntVar(&flagHeadlessMaxRequests, "headless-max-requests", 0, "Logical provider requests per headless turn (0 disables)")
 	rootCmd.Flags().BoolVar(&flagHeadlessBudgetHints, "headless-budget-hints", false, "Show the model time, request, and estimated context budgets")
+	rootCmd.Flags().BoolVar(&flagStructuredBlockers, "headless-structured-blockers", false, "Enable the report_blocker tool and structured blocked turn results")
 	rootCmd.Flags().StringVar(&flagHeadlessReserve, "headless-final-reserve", "fixed", "Time reserved for a final answer (fixed or adaptive)")
 	rootCmd.Flags().BoolVar(&flagHeadlessEdit, "headless-edit", false, "Focus a headless session on file tools and direct edits")
 	rootCmd.Flags().StringVar(&flagPromptProfile, "prompt-profile", string(agent.PromptProfileGeneral), "Primary agent prompt profile (general or lean)")
@@ -241,6 +243,9 @@ func setupLogging(verbose bool) (cleanup func(), err error) {
 }
 
 func runAgent(cmd *cobra.Command, args []string) error {
+	if flagStructuredBlockers && !flagHeadless {
+		return fmt.Errorf("--headless-structured-blockers requires headless mode")
+	}
 	if flagHeadlessMaxRequests < 0 || (flagHeadlessMaxRequests > 0 || flagHeadlessBudgetHints) && !flagHeadless {
 		return fmt.Errorf("headless budget flags require headless mode and a nonnegative request limit")
 	}
@@ -559,6 +564,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	loop.Plan = planStore
 	loop.Scratchpad = scratchpadStore
 	loop.VerifyCommand = verifyCommand
+	loop.VerifyOnCompletion = cfg.Tools.VerifyOnCompletion
 	loop.GoEditDiagnostics = cfg.Tools.GoEditDiagnostics
 	loop.VerifyTimeout = verifyTimeout
 	loop.VerifyRetryOnFailure = cfg.Tools.VerifyRetryOnFailure
@@ -578,6 +584,12 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		loop.TurnTimeout = flagHeadlessTurnTimeout
 		loop.MaxTurnRequests = flagHeadlessMaxRequests
 		loop.TurnBudgetHints = flagHeadlessBudgetHints
+		loop.StructuredBlockers = flagStructuredBlockers
+		if flagStructuredBlockers {
+			if err := toolRegistry.Register(&tools.ReportBlockerTool{}); err != nil {
+				return err
+			}
+		}
 		loop.AdaptiveFinalReserve = flagHeadlessReserve == "adaptive"
 		loop.FocusedEdits = flagHeadlessEdit
 		loop.EditContextFiles = flagHeadlessContext
@@ -600,7 +612,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 				sidebar.SessionTitle = rec.Title
 			}
 		}
-		return tui.Run(ctx, providerRegistry, sess, toolRegistry, approval, version, workspaceRoot, guardCfg, cfg.Tools.MaxContextTokens, cfg.Context.AutoCompact, cfg.Context.KeepRecentTokens, planStore, scratchpadStore, verifyCommand, verifyTimeout, cfg.Tools.VerifyRetryOnFailure, motion, theme, sidebar, hookRunner, workers, orchestration, promptProfile)
+		return tui.Run(ctx, providerRegistry, sess, toolRegistry, approval, version, workspaceRoot, guardCfg, cfg.Tools.MaxContextTokens, cfg.Context.AutoCompact, cfg.Context.KeepRecentTokens, planStore, scratchpadStore, verifyCommand, cfg.Tools.VerifyOnCompletion, verifyTimeout, cfg.Tools.VerifyRetryOnFailure, motion, theme, sidebar, hookRunner, workers, orchestration, promptProfile)
 	}
 
 	return loop.Run(ctx)

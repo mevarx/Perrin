@@ -59,6 +59,9 @@ func (p planMode) status() string {
 }
 
 func (a *AgentLoop) modelToolAllowed(name string) bool {
+	if name == "report_blocker" {
+		return a.StructuredBlockers && !a.planMode.active
+	}
 	if a.planMode.active {
 		// Only the workspace's built-in readers qualify, even when an MCP
 		// server advertises its own tools as read-only.

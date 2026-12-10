@@ -205,6 +205,9 @@ type AgentLoop struct {
 	// executed a mutating tool. The user configured it explicitly, so it runs
 	// without the approval gate, like shell_exec.
 	VerifyCommand string
+	// VerifyOnCompletion waits for the primary agent's proposed final response.
+	VerifyOnCompletion bool
+	StructuredBlockers bool
 	// VerifyTimeout bounds a verification cycle including any retry. Zero or negative means
 	// DefaultVerifyTimeout.
 	VerifyTimeout time.Duration
@@ -418,7 +421,7 @@ func toolArgPreview(raw string) string {
 
 func (a *AgentLoop) toolSpecsAsProvider() []provider.ToolSpec {
 	toolSpecs := a.ToolRegistry.Specs()
-	if a.FocusedEdits || a.planMode.active {
+	if a.FocusedEdits || a.planMode.active || a.isChildAgent {
 		toolSpecs = slices.DeleteFunc(toolSpecs, func(s tools.ToolSpec) bool { return !a.modelToolAllowed(s.Name) })
 	}
 	if a.Approval != nil {
@@ -527,7 +530,7 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 		defer cancel()
 	}
 	m.budget.deadline, _ = ctx.Deadline()
-	if a.TurnTimeout > 0 || a.MaxTurnRequests > 0 {
+	if a.TurnTimeout > 0 || a.MaxTurnRequests > 0 || a.verifiesOnCompletion() || a.StructuredBlockers {
 		a.Session.startTrackingTurnFiles()
 		m.verification = VerifySkipped
 	}
@@ -546,7 +549,7 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 	// front-end acts on.
 	defer func() {
 		var progress *TurnProgress
-		if !m.finalizeAt.IsZero() || a.MaxTurnRequests > 0 {
+		if !m.finalizeAt.IsZero() || a.MaxTurnRequests > 0 || a.verifiesOnCompletion() || a.StructuredBlockers {
 			progress = a.turnProgress(m)
 			if context.Cause(ctx) == ErrTurnDeadline && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
 				err = ErrTurnDeadline
@@ -629,7 +632,7 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 	a.fireTurnStartHook(ctx)
 	if err := a.prepareEditContext(ctx, m); err != nil {
 		if errors.Is(err, errTurnHalted) {
-			if a.TurnTimeout > 0 || a.MaxTurnRequests > 0 {
+			if a.TurnTimeout > 0 || a.MaxTurnRequests > 0 || a.verifiesOnCompletion() {
 				return ErrTurnIncomplete
 			}
 			return nil
@@ -700,7 +703,7 @@ func (a *AgentLoop) streamResponse(ctx context.Context, m *turnMetrics) error {
 	// the tool result already carries the halt wording, and the exit funnel
 	// fires TurnEnd, not StopFailure.
 	if errors.Is(err, errTurnHalted) {
-		if !m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active {
+		if !m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active || a.verifiesOnCompletion() {
 			return ErrTurnIncomplete
 		}
 		return nil
@@ -766,7 +769,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		// Pre-request maintenance: automatic compaction runs before Truncate,
 		// which stays the last resort and now reports what it dropped.
 		pendingEdits := a.pendingEditRequirements(m)
-		reserve := !m.finalizeAt.IsZero() && !m.goEditErrors && len(pendingEdits) == 0 && a.Session.hasTurnEdits()
+		reserve := !m.finalizeAt.IsZero() && !m.goEditErrors && !m.completion.repairOffered && len(pendingEdits) == 0 && a.Session.hasTurnEdits()
 		final := reserve && !time.Now().Before(m.finalizeAt)
 		roundCtx, stopRound := ctx, func() {}
 		if reserve && !final {
@@ -808,6 +811,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		}
 
 		var fullResponse strings.Builder
+		holdCompletionText := a.verifiesOnCompletion() && m.completion.changed
 		var fullReasoning strings.Builder
 		var toolCalls []provider.ToolCall
 		var finishReason string
@@ -854,7 +858,9 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			}
 
 			if chunk.Delta != "" {
-				a.emitDelta(chunk.Delta)
+				if !holdCompletionText {
+					a.emitDelta(chunk.Delta)
+				}
 				fullResponse.WriteString(chunk.Delta)
 			}
 
@@ -929,7 +935,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			m.truncations++
 		}
 
-		if (final && len(toolCalls) > 0) || ((!m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active) && len(toolCalls) == 0 &&
+		if (final && len(toolCalls) > 0) || ((!m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active || a.verifiesOnCompletion()) && len(toolCalls) == 0 &&
 			(strings.TrimSpace(fullResponse.String()) == "" || isTruncationFinish(finishReason))) {
 			a.keepPartialAssistant(fullResponse.String(), toolCalls, fullReasoning.String())
 			return ErrTurnIncomplete
@@ -964,6 +970,16 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 				a.Session.AddMessage(provider.Message{Role: "user", Content: pendingEditsNotice(pendingEdits) + " Use the file tools to finish these edits."})
 				continue
 			}
+			repair, err := a.verifyCompletion(ctx, m)
+			if err != nil {
+				return err
+			}
+			if repair {
+				continue
+			}
+			if holdCompletionText {
+				a.emitDelta(fullResponse.String())
+			}
 			a.terminalResponse, a.terminalResponseSet = fullResponse.String(), true
 			if s := guard.Summary(); s != "" {
 				a.emit(LoopEvent{Kind: EventNotice, Text: s})
@@ -976,10 +992,13 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			}
 			// Post-turn maintenance: keep the window inside the compaction
 			// threshold before the next user message arrives.
-			if m.finalizeAt.IsZero() {
+			if m.finalizeAt.IsZero() && m.finalVerification == nil {
 				a.autoCompactNow(ctx, false, &m.budget)
 			}
 			return nil
+		}
+		if holdCompletionText && fullResponse.Len() > 0 {
+			a.emitDelta(fullResponse.String())
 		}
 
 		// Bound the turn before executing: a failing tool retried identically
@@ -993,7 +1012,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 				Content: fmt.Sprintf("Stopped: %v", err),
 			})
 			a.emit(LoopEvent{Kind: EventError, Text: err.Error()})
-			if !m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active {
+			if !m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active || a.verifiesOnCompletion() {
 				return ErrTurnIncomplete
 			}
 			return nil
@@ -1001,6 +1020,9 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 
 		if err := a.handleToolCallsWithVerify(ctx, toolCalls, m); err != nil {
 			return err
+		}
+		if m.blocker != nil {
+			return ErrTurnBlocked
 		}
 	}
 }
@@ -1028,6 +1050,10 @@ func (a *AgentLoop) keepPartialAssistant(content string, toolCalls []provider.To
 // handleToolCallsWithVerify executes a round's calls and checks workspace edits.
 func (a *AgentLoop) handleToolCallsWithVerify(ctx context.Context, toolCalls []provider.ToolCall, m *turnMetrics) error {
 	round, err := a.executeToolRound(ctx, toolCalls, m)
+	if round.mutated && a.verifiesOnCompletion() {
+		m.completion.changed = true
+		m.finalVerification = nil
+	}
 	if err != nil || !round.mutated {
 		return err
 	}
@@ -1046,7 +1072,9 @@ func (a *AgentLoop) handleToolCallsWithVerify(ctx context.Context, toolCalls []p
 			return nil
 		}
 	}
-	m.verification = a.runAutoVerify(ctx)
+	if !a.verifiesOnCompletion() {
+		m.verification = a.runAutoVerify(ctx)
+	}
 	return nil
 }
 
@@ -1158,6 +1186,11 @@ func (a *AgentLoop) executeToolRound(ctx context.Context, toolCalls []provider.T
 			started:      start,
 			countLatency: true,
 			readOnly:     a.toolIsReadOnly(tool, tc.Name),
+		}
+		if _, ok := tool.(*tools.ReportBlockerTool); ok && len(toolCalls) > 1 {
+			entry.result = tools.Result{Error: "report_blocker must be called alone"}
+			entries = append(entries, entry)
+			continue
 		}
 
 		// PreToolUse: block, rewrite or approve BEFORE the permission
@@ -1476,6 +1509,12 @@ func (a *AgentLoop) finishToolCalls(ctx context.Context, entries []*preparedTool
 			result = appendHookExtra(result, extra)
 		}
 		result, _ = tools.RedactToolResult(result, nil)
+		if _, ok := e.tool.(*tools.ReportBlockerTool); ok && e.executed && result.Error == "" && result.Data != nil {
+			var report tools.BlockerReport
+			if json.Unmarshal(result.Data, &report) == nil {
+				m.blocker = &report
+			}
+		}
 		content := result.String()
 		if result.Diff != "" {
 			content = fmt.Sprintf("%s\n\nDiff:\n%s", content, result.Diff)

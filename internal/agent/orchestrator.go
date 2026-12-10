@@ -51,7 +51,14 @@ type WorkerResult struct {
 	PatchID         string                 `json:"patch_id,omitempty"`
 	ChangedPaths    []string               `json:"changed_paths,omitempty"`
 	Verification    []VerificationEvidence `json:"verification,omitempty"`
+	Usage           *WorkerUsage           `json:"usage,omitempty"`
 	resultContract  *workerResultContract
+}
+
+type WorkerUsage struct {
+	PromptTokens     int  `json:"prompt_tokens"`
+	CompletionTokens int  `json:"completion_tokens"`
+	ProviderReported bool `json:"provider_reported"`
 }
 
 func (r WorkerResult) finalText() string {
@@ -119,9 +126,8 @@ func orchestrationSystemAddendum(cfg OrchestrationConfig) string {
 	return fmt.Sprintf(
 		"## Multi-Agent Orchestration Mode\n"+
 			"You are the **Orchestrator** coordinating specialized worker subagents running on %s.\n"+
-			"- Use `delegate_subagent` to assign a focused task (read-only research or isolated edit/verify work when enabled) to a worker subagent.\n"+
-			"- Use `delegate_parallel` to fan out independent sub-tasks across multiple worker subagents concurrently (up to %d workers at once).\n"+
-			"- Break complex goals into crisp, self-contained sub-tasks with clear acceptance criteria, then synthesize and verify their outputs. Inspect worker patches with `inspect_worker_patch` and request approval with `apply_worker_patch`.",
+			"- Decide whether to work directly or delegate. A worker can help when a task needs independent context or useful parallel work.\n"+
+			"- If delegating, send a self-contained task with clear acceptance criteria via `delegate_subagent` or `delegate_parallel` (up to %d workers at once). Inspect worker patches with `inspect_worker_patch` and request approval with `apply_worker_patch`.",
 		subTarget, max(1, cfg.MaxConcurrent),
 	)
 }
@@ -563,6 +569,7 @@ func (a *AgentLoop) runSubagent(live *liveWorker, result WorkerResult, baseline 
 			a.retireLiveWorker(live)
 			if ev.Metrics != nil {
 				totalTokens = ev.Metrics.PromptTokens + ev.Metrics.CompletionTokens
+				result.Usage = &WorkerUsage{PromptTokens: ev.Metrics.PromptTokens, CompletionTokens: ev.Metrics.CompletionTokens, ProviderReported: ev.Metrics.ProviderReported}
 			}
 		}
 	}

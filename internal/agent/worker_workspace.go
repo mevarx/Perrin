@@ -203,12 +203,6 @@ func workspaceFiles(ctx context.Context, dir, source string, matcher *ignore.Sen
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-
 	listed := make(map[string]struct{}, len(baseline))
 	for name := range strings.SplitSeq(string(paths), "\x00") {
 		if name != "" {
@@ -218,6 +212,15 @@ func workspaceFiles(ctx context.Context, dir, source string, matcher *ignore.Sen
 	for name := range baseline {
 		listed[name] = struct{}{}
 	}
+	return captureListedWorkspaceFiles(ctx, dir, source, matcher, listed)
+}
+
+func captureListedWorkspaceFiles(ctx context.Context, dir, source string, matcher *ignore.SensitiveMatcher, listed map[string]struct{}) (map[string]*workspaceFile, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	identities := tools.SensitiveIdentitySet(dir, matcher)
 	files := make(map[string]*workspaceFile)
 	var total int64

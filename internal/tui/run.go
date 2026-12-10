@@ -54,6 +54,7 @@ func Run(
 	plan *tools.PlanStore,
 	scratchpad *tools.ScratchpadStore,
 	verifyCommand string,
+	verifyOnCompletion bool,
 	verifyTimeout time.Duration,
 	verifyRetryOnFailure bool,
 	motion MotionSettings,
@@ -84,6 +85,7 @@ func Run(
 	engine.Plan = plan
 	engine.Scratchpad = scratchpad
 	engine.VerifyCommand = verifyCommand
+	engine.VerifyOnCompletion = verifyOnCompletion
 	engine.VerifyTimeout = verifyTimeout
 	engine.VerifyRetryOnFailure = verifyRetryOnFailure
 	// the hook engine is built once in main and shared by every UI path.
