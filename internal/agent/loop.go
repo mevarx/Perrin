@@ -629,7 +629,7 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 	a.fireTurnStartHook(ctx)
 	if err := a.prepareEditContext(ctx, m); err != nil {
 		if errors.Is(err, errTurnHalted) {
-			if a.TurnTimeout > 0 {
+			if a.TurnTimeout > 0 || a.MaxTurnRequests > 0 {
 				return ErrTurnIncomplete
 			}
 			return nil
@@ -700,7 +700,7 @@ func (a *AgentLoop) streamResponse(ctx context.Context, m *turnMetrics) error {
 	// the tool result already carries the halt wording, and the exit funnel
 	// fires TurnEnd, not StopFailure.
 	if errors.Is(err, errTurnHalted) {
-		if !m.finalizeAt.IsZero() || a.planMode.active {
+		if !m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active {
 			return ErrTurnIncomplete
 		}
 		return nil
@@ -929,7 +929,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			m.truncations++
 		}
 
-		if (final && len(toolCalls) > 0) || ((!m.finalizeAt.IsZero() || a.planMode.active) && len(toolCalls) == 0 &&
+		if (final && len(toolCalls) > 0) || ((!m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active) && len(toolCalls) == 0 &&
 			(strings.TrimSpace(fullResponse.String()) == "" || isTruncationFinish(finishReason))) {
 			a.keepPartialAssistant(fullResponse.String(), toolCalls, fullReasoning.String())
 			return ErrTurnIncomplete
@@ -993,7 +993,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 				Content: fmt.Sprintf("Stopped: %v", err),
 			})
 			a.emit(LoopEvent{Kind: EventError, Text: err.Error()})
-			if !m.finalizeAt.IsZero() || a.planMode.active {
+			if !m.finalizeAt.IsZero() || m.budget.limit > 0 || a.planMode.active {
 				return ErrTurnIncomplete
 			}
 			return nil

@@ -27,6 +27,38 @@ type headlessScriptProvider struct {
 	systemPrompts []string
 }
 
+func TestHeadlessRequestBudgetResetsForTheNextTurn(t *testing.T) {
+	p := &headlessScriptProvider{scripts: [][]provider.StreamChunk{
+		{{ToolCalls: []provider.ToolCall{{ID: "first", Name: "file_read", Args: json.RawMessage(`{"path":"first.txt"}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "second", Name: "file_read", Args: json.RawMessage(`{"path":"second.txt"}`)}}}},
+		{{Delta: "Second turn answered", Done: true}},
+	}}
+	loop := newHeadlessLoop(t, p, nil)
+	loop.MaxTurnRequests = 2
+	loop.TurnBudgetHints = true
+	if err := loop.ToolRegistry.Register(&tools.FileReadTool{WorkspaceRoot: loop.WorkspaceRoot}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	in := strings.NewReader("{\"type\":\"user\",\"text\":\"First turn\"}\n{\"type\":\"user\",\"text\":\"Second turn\"}\n")
+	if err := runHeadless(t.Context(), in, &out, loop); err != nil {
+		t.Fatal(err)
+	}
+	for _, wanted := range []string{`"status":"budget_exhausted"`, `"status":"completed"`, "Second turn answered"} {
+		if !strings.Contains(out.String(), wanted) {
+			t.Fatalf("missing %q in transcript:\n%s", wanted, &out)
+		}
+	}
+	if len(p.specs) != 3 {
+		t.Fatalf("provider calls = %d, want 3 across two turns", len(p.specs))
+	}
+	if slices.ContainsFunc(loop.Session.History(), func(m provider.Message) bool {
+		return strings.Contains(m.Content, "[Perrin turn budget")
+	}) {
+		t.Fatal("budget text was persisted in the session")
+	}
+}
+
 func TestHeadlessLeanProfileSurvivesSessionAndPlanCommands(t *testing.T) {
 	p := &headlessScriptProvider{}
 	loop := newHeadlessLoop(t, p, nil)
