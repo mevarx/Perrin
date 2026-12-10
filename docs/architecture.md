@@ -470,6 +470,28 @@ Budgeted turns add a `status` to `turn_done`. It can be `completed`,
 session ready to accept another request. Drivers can keep a slightly longer
 process watchdog to collect the final record.
 
+#### Completion checks and blockers
+
+Set `[tools] verify_on_completion = true` alongside `verify_command` to check
+the primary agent's edits at completion. Perrin waits for the check before
+displaying the proposed final answer. A nonzero result carries diagnostics
+into one repair cycle within the existing deadline and request cap. Perrin
+checks the repair when the model proposes completion again. A failed or
+unconfirmed check ends the turn as `incomplete`.
+
+`turn_done.progress.verification` carries the final check and its
+`workspace_revision`. The revision hashes eligible paths, modes, and file
+contents, including dirty and untracked files. The capture respects workspace
+ignore and sensitive-file rules. A change during verification makes the check
+`stale`. Check events and journal entries describe the revision at the time
+of the check. A later edit requires fresh evidence.
+
+`--headless-structured-blockers` exposes `report_blocker`. A successful call
+ends the current turn with `status: "blocked"` and
+`progress.blocker` containing `kind`, `summary`, and `next_action`. It accepts
+`missing_input`, `permission`, `dependency`, and `external` as blocker kinds.
+The next queued turn can run normally.
+
 ## Harness subsystems
 
 ### Multi-provider orchestration

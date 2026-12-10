@@ -75,6 +75,8 @@ type VerificationDiagnostic struct {
 
 var goDiagnostic = regexp.MustCompile(`^\s*(.+?\.go)(?::([0-9]+)(?::([0-9]+))?)?:\s+(\S.*)$`)
 
+var errVerificationWorkspaceChanged = errors.New("workspace files changed during verification")
+
 func verificationDiagnostics(output string) []VerificationDiagnostic {
 	var diagnostics []VerificationDiagnostic
 	for text := range strings.SplitSeq(output, "\n") {
@@ -182,6 +184,9 @@ func (a *AgentLoop) runVerificationAttempt(ctx context.Context, command, summary
 		}
 		revision = snapshot.revision()
 	}
+	if ctx.Err() != nil {
+		return VerificationAttempt{Status: VerifySkipped, Output: "Verification expired before it could start."}, false
+	}
 	settle, err := a.mutationRecorder()(tools.MutationIntent{Name: "verify_command", Summary: summary})
 	if err != nil {
 		a.emit(LoopEvent{Kind: EventError, Text: fmt.Sprintf("Could not record verification intent: %v", err)})
@@ -215,6 +220,10 @@ func (a *AgentLoop) runVerificationAttempt(ctx context.Context, command, summary
 	switch {
 	case ctxErr == context.DeadlineExceeded:
 		attempt.Status = VerifyTimedOut
+	case errors.Is(err, errVerificationWorkspaceChanged):
+		attempt.Status = VerifyStale
+		attempt.Output = "Workspace files changed during verification."
+		code = 0
 	case err == nil && ctxErr == nil:
 		attempt.Status = VerifyPassed
 		code = 0
@@ -307,6 +316,7 @@ func (a *AgentLoop) runVerificationCommand(ctx context.Context, command string, 
 	if runner.Restricted() && !a.isChildAgent {
 		// Verify the combined eligible tree without exposing the parent's
 		// ignored files, Git metadata, or writes from the verification run.
+		checkRevision := snapshot != nil
 		if snapshot == nil {
 			var err error
 			snapshot, err = captureWorkerBaseline(ctx, root, a.WorkerSettings.SensitivePatterns)
@@ -319,7 +329,17 @@ func (a *AgentLoop) runVerificationCommand(ctx context.Context, command string, 
 			return fmt.Errorf("create workspace for restricted verification: %w", err)
 		}
 		defer os.RemoveAll(checkout)
-		root = checkout
+		if err := runner.Run(ctx, checkout, command, scrub, out, out); err != nil || !checkRevision {
+			return err
+		}
+		files, err := workspaceFiles(ctx, checkout, snapshot.source, snapshot.matcher, snapshot.files)
+		if err != nil {
+			return fmt.Errorf("confirm restricted verification workspace: %w", err)
+		}
+		if (&workerBaseline{files: files}).revision() != snapshot.revision() {
+			return errVerificationWorkspaceChanged
+		}
+		return nil
 	}
 	return runner.Run(ctx, root, command, scrub, out, out)
 }

@@ -66,6 +66,24 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(summary["baseline"]["completed_without_verification"], 1)
         self.assertIsNone(summary["candidate"]["cost_per_verified_usd"])
 
+    def test_worker_observations_count_shared_reads_and_reported_usage(self):
+        records = [
+            {"type": "tool_start", "tool": "file_read", "args": {"path": "paging.go"}},
+            {"type": "subagent_update", "worker": {"ID": "worker-1", "ToolName": "file_read", "ToolArgs": '{"path":"paging.go"}'}},
+            {"type": "subagent_update", "worker": {"ID": "worker-1", "ToolName": "file_read", "ToolFinished": True}},
+            {"type": "subagent_update", "worker": {"ID": "worker-1", "Result": {"usage": {
+                "prompt_tokens": 123, "completion_tokens": 21, "provider_reported": True,
+            }}}},
+        ]
+        _, _, counts = run.headless_observations("\n".join(map(json.dumps, records)))
+        self.assertEqual(counts["worker_attempts"], 1)
+        self.assertEqual(counts["worker_read_calls"], 1)
+        self.assertEqual(counts["shared_read_signatures"], 1)
+        self.assertEqual(counts["repeated_read_calls_including_workers"], 1)
+        self.assertEqual(counts["worker_prompt_tokens"], 123)
+        self.assertEqual(counts["worker_completion_tokens"], 21)
+        self.assertTrue(counts["worker_usage_reported"])
+
 
 if __name__ == "__main__":
     unittest.main()

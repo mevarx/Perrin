@@ -209,7 +209,8 @@ process and never widen to different arguments or commands.
 | `max_repeated_tool_calls` | int | `0` → 3 | v0.7.5 | Maximum consecutive batches repeating identical tool calls (same name, same canonical arguments). Zero or negative uses 3. Independently, a signature stop ends a turn when one tool+args signature appears in more than 5 of the last 10 batches, even interleaved. |
 | `max_context_tokens` | int | `0` | v0.7.5 | Overrides the per-model token budget. Zero or negative derives it as 80% of the active model's window. (This key lives under `[tools]`, not `[context]`.) |
 | `verify_command` | string | `""` | v0.7.5 | Command run after any provider round that executed a tool able to modify the workspace. Uses the execution policy below and runs without an approval prompt. |
-| `go_edit_diagnostics` | bool | `false` | — | Check Go files edited with `file_patch` or `file_write` using `gopls` when `verify_command` is empty and execution policy is `trusted-local`. |
+| `verify_on_completion` | bool | `false` | — | After workspace changes, run `verify_command` when the primary model proposes completion. A failed check can trigger one model repair cycle. Requires `verify_command`. |
+| `go_edit_diagnostics` | bool | `false` | — | Check Go files edited with `file_patch` or `file_write` using `gopls` under `trusted-local` when `verify_command` is empty or deferred until completion. |
 | `verify_timeout_seconds` | int | `120` | v0.7.5 | Total time for verification, including any retry. Zero or negative uses 120. |
 | `verify_retry_on_failure` | bool | `false` | Unreleased | Run the verification command once more after a known nonzero exit. Use this for commands that are safe to repeat. A pass on retry is reported as `passed_after_retry` and includes the original failure. |
 | `isolated_workers` | bool | `false` | Unreleased | Permit full-mode delegation into disposable Git worktrees. Review the resulting patch before applying it. |
@@ -344,6 +345,7 @@ the in-app picker (`Ctrl+T`).
 | `--session` | string | `""` | v0.7.5 | Resume a specific session by ID (wins over workspace scoping; creates it if missing). |
 | `--headless` | bool | `false` | v0.7.5 | Drive the agent over a JSONL protocol on stdin/stdout; no TUI, no prompts. |
 | `--headless-budget-hints` | bool | `false` | — | Show the primary model elapsed time, configured limits, and estimated context headroom. |
+| `--headless-structured-blockers` | bool | `false` | — | Let the model report an external prerequisite in a structured `blocked` turn result. |
 | `--headless-max-requests` | int | `0` | — | Cap logical provider requests per headless turn. The limit includes automatic compaction and context-overflow retries. |
 | `--headless-final-reserve` | string | `fixed` | — | Use `adaptive` with a headless turn timeout to estimate final-response time from observed latency and throughput. |
 | `--policy` | string | `""` | v0.7.5 | Path to an approval-policy JSON file for headless mode: `{"auto_approve":[…],"deny":[…]}`. Additive v0.8.0 fields: `"auto_approve_session": true` (never prompt; default off keeps deny-by-default) and `"dangerous_tools": […]`. Without a policy, every approval-gated call is denied. |
