@@ -129,12 +129,17 @@ func (p *AnthropicProvider) Models(ctx context.Context) ([]string, error) {
 }
 
 type anthropicRequest struct {
-	Model     string             `json:"model"`
-	MaxTokens int                `json:"max_tokens"`
-	System    string             `json:"system,omitempty"`
-	Messages  []anthropicMessage `json:"messages"`
-	Tools     []anthropicTool    `json:"tools,omitempty"`
-	Stream    bool               `json:"stream"`
+	Model        string                 `json:"model"`
+	MaxTokens    int                    `json:"max_tokens"`
+	System       string                 `json:"system,omitempty"`
+	Messages     []anthropicMessage     `json:"messages"`
+	Tools        []anthropicTool        `json:"tools,omitempty"`
+	Stream       bool                   `json:"stream"`
+	OutputConfig *anthropicOutputConfig `json:"output_config,omitempty"`
+}
+
+type anthropicOutputConfig struct {
+	Effort string `json:"effort"`
 }
 
 type anthropicMessage struct {
@@ -203,7 +208,8 @@ func maxTokensForModel(model string) int {
 }
 
 func (p *AnthropicProvider) Stream(ctx context.Context, model string, history []Message, tools []ToolSpec) (<-chan StreamChunk, error) {
-	baseURL := strings.TrimRight(p.snapshotCfg().BaseURL, "/")
+	cfg := p.snapshotCfg()
+	baseURL := strings.TrimRight(cfg.BaseURL, "/")
 	url := baseURL + "/messages"
 
 	var systemPrompt string
@@ -280,6 +286,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, model string, history []
 		System:    systemPrompt,
 		Messages:  anthropicMsgs,
 		Stream:    true,
+	}
+	if cfg.ReasoningEffort != "" && anthropicSupportsEffort(model) {
+		reqBody.OutputConfig = &anthropicOutputConfig{Effort: cfg.ReasoningEffort}
 	}
 
 	if len(tools) > 0 {

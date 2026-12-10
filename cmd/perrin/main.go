@@ -48,6 +48,9 @@ var (
 	flagFollow              bool
 	flagHeadless            bool
 	flagHeadlessTurnTimeout time.Duration
+	flagHeadlessMaxRequests int
+	flagHeadlessBudgetHints bool
+	flagHeadlessReserve     string
 	flagHeadlessEdit        bool
 	flagPromptProfile       string
 	flagHeadlessContext     []string
@@ -78,6 +81,9 @@ func main() {
 	rootCmd.Flags().BoolVar(&flagOrchestrate, "orchestrate", false, "Enable orchestration at startup")
 	rootCmd.Flags().BoolVar(&flagHeadless, "headless", false, "Drive the agent over a JSONL protocol on stdin/stdout (no TUI)")
 	rootCmd.Flags().DurationVar(&flagHeadlessTurnTimeout, "headless-turn-timeout", 0, "Wall-clock budget for each headless turn (0 disables)")
+	rootCmd.Flags().IntVar(&flagHeadlessMaxRequests, "headless-max-requests", 0, "Logical provider requests per headless turn (0 disables)")
+	rootCmd.Flags().BoolVar(&flagHeadlessBudgetHints, "headless-budget-hints", false, "Show the model time, request, and estimated context budgets")
+	rootCmd.Flags().StringVar(&flagHeadlessReserve, "headless-final-reserve", "fixed", "Time reserved for a final answer (fixed or adaptive)")
 	rootCmd.Flags().BoolVar(&flagHeadlessEdit, "headless-edit", false, "Focus a headless session on file tools and direct edits")
 	rootCmd.Flags().StringVar(&flagPromptProfile, "prompt-profile", string(agent.PromptProfileGeneral), "Primary agent prompt profile (general or lean)")
 	rootCmd.Flags().StringArrayVar(&flagHeadlessContext, "headless-context-file", nil, "Workspace file to read before each headless turn (repeatable)")
@@ -235,6 +241,15 @@ func setupLogging(verbose bool) (cleanup func(), err error) {
 }
 
 func runAgent(cmd *cobra.Command, args []string) error {
+	if flagHeadlessMaxRequests < 0 || (flagHeadlessMaxRequests > 0 || flagHeadlessBudgetHints) && !flagHeadless {
+		return fmt.Errorf("headless budget flags require headless mode and a nonnegative request limit")
+	}
+	if flagHeadlessReserve != "fixed" && flagHeadlessReserve != "adaptive" {
+		return fmt.Errorf("unknown --headless-final-reserve %q: choose fixed or adaptive", flagHeadlessReserve)
+	}
+	if flagHeadlessReserve == "adaptive" && (!flagHeadless || flagHeadlessTurnTimeout <= 0) {
+		return fmt.Errorf("--headless-final-reserve adaptive requires a headless turn timeout")
+	}
 	promptProfile := agent.PromptProfile(flagPromptProfile)
 	switch promptProfile {
 	case agent.PromptProfileGeneral:
@@ -561,6 +576,9 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	// machine driven through the JSONL protocol.
 	if flagHeadless {
 		loop.TurnTimeout = flagHeadlessTurnTimeout
+		loop.MaxTurnRequests = flagHeadlessMaxRequests
+		loop.TurnBudgetHints = flagHeadlessBudgetHints
+		loop.AdaptiveFinalReserve = flagHeadlessReserve == "adaptive"
 		loop.FocusedEdits = flagHeadlessEdit
 		loop.EditContextFiles = flagHeadlessContext
 		loop.RequiredEditFiles = flagHeadlessRequired

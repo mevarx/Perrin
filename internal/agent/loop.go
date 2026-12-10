@@ -210,6 +210,12 @@ type AgentLoop struct {
 	VerifyTimeout time.Duration
 	// TurnTimeout is an opt-in wall budget for each admitted headless turn.
 	TurnTimeout time.Duration
+	// MaxTurnRequests counts logical provider requests in one primary turn.
+	MaxTurnRequests int
+	// TurnBudgetHints adds current budget estimates to requests only.
+	TurnBudgetHints bool
+	// AdaptiveFinalReserve estimates the time needed for deadline finalization.
+	AdaptiveFinalReserve bool
 	// FocusedEdits exposes only file tools to the model in a headless session.
 	FocusedEdits bool
 	// EditContextFiles are user-selected files read when each turn starts.
@@ -514,10 +520,16 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 	// One record per turn, slash command or model turn: the profile must be
 	// measured from before the work so compaction and retry deltas are right.
 	m := newTurnMetrics(a)
+	m.budget = turnBudget{limit: a.MaxTurnRequests, hints: a.TurnBudgetHints}
 	if a.TurnTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = a.startTurnDeadline(ctx, m)
 		defer cancel()
+	}
+	m.budget.deadline, _ = ctx.Deadline()
+	if a.TurnTimeout > 0 || a.MaxTurnRequests > 0 {
+		a.Session.startTrackingTurnFiles()
+		m.verification = VerifySkipped
 	}
 
 	// modelTurn marks a turn that reaches the provider stream. Only those
@@ -534,7 +546,7 @@ func (a *AgentLoop) executeTurn(ctx context.Context, input string) (err error) {
 	// front-end acts on.
 	defer func() {
 		var progress *TurnProgress
-		if !m.finalizeAt.IsZero() {
+		if !m.finalizeAt.IsZero() || a.MaxTurnRequests > 0 {
 			progress = a.turnProgress(m)
 			if context.Cause(ctx) == ErrTurnDeadline && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
 				err = ErrTurnDeadline
@@ -723,6 +735,9 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if m.budget.limit > 0 && m.budget.used >= m.budget.limit {
+			return ErrTurnRequestBudget
+		}
 
 		// A round boundary is the only place steering enters the request.
 		// Draining here, before compaction and truncation, means the steered
@@ -758,7 +773,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			roundCtx, stopRound = context.WithDeadline(ctx, m.finalizeAt)
 		}
 		if !final {
-			a.autoCompactNow(roundCtx, false)
+			a.autoCompactNow(roundCtx, false, &m.budget)
 		}
 
 		// Truncation happens here, once, for every UI.
@@ -773,12 +788,13 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		if final {
 			history = append(history, provider.Message{Role: "user", Content: deadlineSummary})
 		}
-		history = a.planRequestHistory(history)
-		m.addPromptTokens(history)
-
+		roundStarted := time.Now()
 		var ch <-chan provider.StreamChunk
 		if final {
-			ch, err = a.openDeadlineSummary(roundCtx, p, model, history)
+			history, err = a.prepareTurnRequest(roundCtx, history, m)
+			if err == nil {
+				ch, err = a.openDeadlineSummary(roundCtx, p, model, history)
+			}
 		} else {
 			ch, err = a.openStream(roundCtx, p, model, history, m)
 		}
@@ -807,6 +823,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			roundDone = roundCtx.Done()
 		}
 		var streamErr error
+		var firstOutput time.Time
 	readStream:
 		for {
 			var chunk provider.StreamChunk
@@ -822,6 +839,10 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			if chunk.Err != nil {
 				streamErr = chunk.Err
 				break
+			}
+			if a.AdaptiveFinalReserve && firstOutput.IsZero() &&
+				(chunk.Delta != "" || chunk.Reasoning != "" || len(chunk.ToolCalls) > 0 || chunk.ToolCallDelta != nil) {
+				firstOutput = time.Now()
 			}
 
 			if chunk.Usage != nil {
@@ -901,6 +922,9 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			m.addUsage(roundUsage)
 		}
 		m.addCompletion(fullResponse.String(), fullReasoning.String())
+		if a.AdaptiveFinalReserve && !final && !firstOutput.IsZero() {
+			a.updateFinalReserve(m, roundStarted, firstOutput, time.Now(), roundUsage.CompletionTokens, fullResponse.String(), fullReasoning.String(), toolCalls)
+		}
 		if isTruncationFinish(finishReason) {
 			m.truncations++
 		}
@@ -953,7 +977,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 			// Post-turn maintenance: keep the window inside the compaction
 			// threshold before the next user message arrives.
 			if m.finalizeAt.IsZero() {
-				a.autoCompactNow(ctx, false)
+				a.autoCompactNow(ctx, false, &m.budget)
 			}
 			return nil
 		}

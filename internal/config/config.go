@@ -128,10 +128,11 @@ type CopilotConfig struct {
 
 // GatewayConfig configures an OpenAI-compatible gateway or cloud provider endpoint.
 type GatewayConfig struct {
-	BaseURL      string `toml:"base_url"`
-	APIKey       string `toml:"api_key"`
-	APIKeyEnv    string `toml:"api_key_env"`
-	DefaultModel string `toml:"default_model"`
+	BaseURL         string `toml:"base_url"`
+	APIKey          string `toml:"api_key"`
+	APIKeyEnv       string `toml:"api_key_env"`
+	DefaultModel    string `toml:"default_model"`
+	ReasoningEffort string `toml:"reasoning_effort,omitempty"`
 }
 
 // OllamaConfig configures local Ollama instance.
@@ -590,6 +591,20 @@ func decodeConfig(data []byte, cfg *Config, path string) error {
 	}
 	if err := normalizePermissionMode(cfg); err != nil {
 		return fmt.Errorf("config file %s: %w", path, err)
+	}
+	for _, gateway := range allGateways(cfg.Provider) {
+		effort := gateway.cfg.ReasoningEffort
+		if effort == "" {
+			continue
+		}
+		if gateway.name != "openai" && gateway.name != "anthropic" {
+			return fmt.Errorf("config file %s: provider.%s.reasoning_effort is only supported for openai and anthropic", path, gateway.name)
+		}
+		switch effort {
+		case "low", "medium", "high":
+		default:
+			return fmt.Errorf("config file %s: provider.%s.reasoning_effort must be low, medium, or high", path, gateway.name)
+		}
 	}
 	normalizedHooks, err := hooks.NormalizeConfig(cfg.Hooks)
 	if err != nil {

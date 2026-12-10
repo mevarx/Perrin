@@ -28,9 +28,30 @@ func (a *AgentLoop) startTurnDeadline(ctx context.Context, m *turnMetrics) (cont
 	ctx, cancel := context.WithTimeoutCause(ctx, a.TurnTimeout, ErrTurnDeadline)
 	deadline, _ := ctx.Deadline()
 	m.finalizeAt = deadline.Add(-min(time.Until(deadline)/3, time.Minute))
-	m.verification = VerifySkipped
-	a.Session.startTrackingTurnFiles()
 	return ctx, cancel
+}
+
+func (a *AgentLoop) updateFinalReserve(m *turnMetrics, started, first, finished time.Time, tokens int, content, reasoning string, calls []provider.ToolCall) {
+	if tokens <= 0 {
+		tokens = estimateTextTokens(content) + estimateTextTokens(reasoning)
+		for _, call := range calls {
+			tokens += estimateTextTokens(call.Name) + estimateTextTokens(string(call.Args))
+		}
+	}
+	if tokens <= 0 || m.finalizeAt.IsZero() {
+		return
+	}
+	budget := m.budget.deadline.Sub(m.started)
+	reserve := estimateFinalReserve(budget, first.Sub(started), finished.Sub(first), tokens)
+	m.finalizeAt = m.budget.deadline.Add(-reserve)
+}
+
+func estimateFinalReserve(budget, prefill, generation time.Duration, tokens int) time.Duration {
+	const summaryTokens = 96
+	minimum := min(5*time.Second, budget/3)
+	maximum := min(time.Minute, budget/2)
+	estimate := float64(prefill+2*time.Second) + float64(generation)*summaryTokens/float64(tokens)
+	return time.Duration(min(float64(maximum), max(float64(minimum), estimate)))
 }
 
 func (a *AgentLoop) turnProgress(m *turnMetrics) *TurnProgress {
