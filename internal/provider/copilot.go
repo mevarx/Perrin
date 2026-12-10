@@ -492,6 +492,7 @@ func buildOpenAIMessages(history []Message) []openAIMessage {
 						Name:      tc.Name,
 						Arguments: string(tc.Args),
 					},
+					ExtraContent: tc.ExtraContent,
 				})
 			}
 		}
@@ -549,9 +550,10 @@ func streamOpenAISSE(ctx context.Context, body io.Reader, ch chan<- StreamChunk,
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 
 	type pendingToolCall struct {
-		id   string
-		name string
-		args strings.Builder
+		id           string
+		name         string
+		args         strings.Builder
+		extraContent json.RawMessage
 	}
 	pendingTools := make(map[int]*pendingToolCall)
 	// replaced holds calls displaced by a fresh id at the same index; otherwise missing/repeated index merges two calls.
@@ -564,7 +566,7 @@ func streamOpenAISSE(ctx context.Context, body io.Reader, ch chan<- StreamChunk,
 			if strings.TrimSpace(argsStr) == "" {
 				argsStr = "{}"
 			}
-			calls = append(calls, ToolCall{ID: pt.id, Name: pt.name, Args: json.RawMessage(argsStr)})
+			calls = append(calls, ToolCall{ID: pt.id, Name: pt.name, Args: json.RawMessage(argsStr), ExtraContent: pt.extraContent})
 		}
 		if len(pendingTools) > 0 {
 			indices := make([]int, 0, len(pendingTools))
@@ -578,7 +580,7 @@ func streamOpenAISSE(ctx context.Context, body io.Reader, ch chan<- StreamChunk,
 				if strings.TrimSpace(argsStr) == "" {
 					argsStr = "{}"
 				}
-				calls = append(calls, ToolCall{ID: pt.id, Name: pt.name, Args: json.RawMessage(argsStr)})
+				calls = append(calls, ToolCall{ID: pt.id, Name: pt.name, Args: json.RawMessage(argsStr), ExtraContent: pt.extraContent})
 			}
 			pendingTools = make(map[int]*pendingToolCall)
 		}
@@ -676,6 +678,9 @@ func streamOpenAISSE(ctx context.Context, body io.Reader, ch chan<- StreamChunk,
 				}
 				if tc.Function.Arguments != "" {
 					pt.args.WriteString(tc.Function.Arguments)
+				}
+				if len(tc.ExtraContent) > 0 {
+					pt.extraContent = append(json.RawMessage(nil), tc.ExtraContent...)
 				}
 				if pt.id == "" && pt.name != "" {
 					pt.id = fmt.Sprintf("call_%s_%d", pt.name, idx)

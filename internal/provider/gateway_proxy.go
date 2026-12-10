@@ -196,9 +196,10 @@ type openAIMessage struct {
 }
 
 type openAIToolCall struct {
-	ID       string                 `json:"id"`
-	Type     string                 `json:"type"`
-	Function openAIToolCallFunction `json:"function"`
+	ID           string                 `json:"id"`
+	Type         string                 `json:"type"`
+	Function     openAIToolCallFunction `json:"function"`
+	ExtraContent json.RawMessage        `json:"extra_content,omitempty"`
 }
 
 type openAIToolCallFunction struct {
@@ -240,6 +241,7 @@ type openAIStreamChunk struct {
 					Name      string `json:"name"`
 					Arguments string `json:"arguments"`
 				} `json:"function"`
+				ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 			} `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`

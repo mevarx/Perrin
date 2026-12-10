@@ -19,9 +19,10 @@ type Message struct {
 }
 
 type ToolCall struct {
-	ID   string          `json:"id"`
-	Name string          `json:"name"`
-	Args json.RawMessage `json:"args"`
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	Args         json.RawMessage `json:"args"`
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // Usage reports the token counts a provider attributes to one request. It is

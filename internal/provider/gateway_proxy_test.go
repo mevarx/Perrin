@@ -363,3 +363,38 @@ func TestGatewayFinalResponsePreservesSchemaOrder(t *testing.T) {
 		t.Fatalf("unexpected gateway request pair: %+v, %+v", regular, final)
 	}
 }
+
+func TestStreamOpenAISSEPreservesThoughtSignatureExtraContent(t *testing.T) {
+	ch := make(chan StreamChunk, 8)
+	sse := strings.Join([]string{
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"file_read","arguments":"{\"path\":\".\"}"},"extra_content":{"google":{"thought_signature":"sig_abc123"}}}]}}]}`,
+		`data: {"choices":[{"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+	}, "\n")
+
+	streamOpenAISSE(context.Background(), strings.NewReader(sse), ch, "gemini")
+	close(ch)
+
+	var calls []ToolCall
+	for chunk := range ch {
+		calls = append(calls, chunk.ToolCalls...)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("got %d tool calls, want 1", len(calls))
+	}
+	wantExtra := `{"google":{"thought_signature":"sig_abc123"}}`
+	if string(calls[0].ExtraContent) != wantExtra {
+		t.Fatalf("ExtraContent = %s, want %s", calls[0].ExtraContent, wantExtra)
+	}
+
+	msgs := buildOpenAIMessages([]Message{{
+		Role:      "assistant",
+		ToolCalls: calls,
+	}})
+	if len(msgs) != 1 || len(msgs[0].ToolCalls) != 1 {
+		t.Fatalf("unexpected openAI messages: %+v", msgs)
+	}
+	if string(msgs[0].ToolCalls[0].ExtraContent) != wantExtra {
+		t.Fatalf("round-tripped ExtraContent = %s, want %s", msgs[0].ToolCalls[0].ExtraContent, wantExtra)
+	}
+}
