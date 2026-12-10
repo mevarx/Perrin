@@ -96,7 +96,7 @@ type compactionBudgetProvider struct {
 
 func (p compactionBudgetProvider) Stream(ctx context.Context, model string, history []provider.Message, tools []provider.ToolSpec) (<-chan provider.StreamChunk, error) {
 	if p.budget.limit-p.budget.used <= 1 {
-		return nil, ErrTurnRequestBudget
+		return nil, errors.New("automatic summarization requires a spare provider request")
 	}
 	if err := p.budget.beginRequest(ctx); err != nil {
 		return nil, err

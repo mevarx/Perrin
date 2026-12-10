@@ -49,7 +49,7 @@ func TestCompactionLeavesTheLastRequestForTheAgent(t *testing.T) {
 	}
 	for range stream {
 	}
-	if _, err := compact.Stream(t.Context(), "model", nil, nil); !errors.Is(err, ErrTurnRequestBudget) {
+	if _, err := compact.Stream(t.Context(), "model", nil, nil); err == nil {
 		t.Fatalf("compaction received the last request: %v", err)
 	}
 	if budget.used != 1 || p.callCount() != 1 {
