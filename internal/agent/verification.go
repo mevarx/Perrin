@@ -73,14 +73,14 @@ type VerificationDiagnostic struct {
 	Message string `json:"message"`
 }
 
-var goDiagnostic = regexp.MustCompile(`^\s*(.+?\.go)(?::([0-9]+)(?::([0-9]+))?)?:\s+(\S.*)$`)
+var sourceDiagnostic = regexp.MustCompile(`^\s*(.+?\.[A-Za-z0-9_-]+)(?::([0-9]+)(?::([0-9]+))?)?:\s+(\S.*)$`)
 
 var errVerificationWorkspaceChanged = errors.New("workspace files changed during verification")
 
 func verificationDiagnostics(output string) []VerificationDiagnostic {
 	var diagnostics []VerificationDiagnostic
 	for text := range strings.SplitSeq(output, "\n") {
-		fields := goDiagnostic.FindStringSubmatch(text)
+		fields := sourceDiagnostic.FindStringSubmatch(text)
 		if fields == nil {
 			continue
 		}

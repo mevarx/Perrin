@@ -178,9 +178,10 @@ def verify(root, fixture, baseline, env, check_cache, response=""):
 
 
 class ModelUsage:
-    def __init__(self, seed, honor_final_limit=False):
+    def __init__(self, seed, honor_final_limit=False, initial_tool=None):
         self.seed = seed
         self.honor_final_limit = honor_final_limit
+        self.initial_tool = initial_tool
         self.requests = 0
         self.final_requests = 0
         self.errors = 0
@@ -244,6 +245,8 @@ def model_handler(upstream, usage, openai_model=None, api_key=None):
                 self.send_json(400, {"error": {"message": "benchmark request is too large"}})
                 return
             request = json.loads(self.rfile.read(size))
+            if usage.initial_tool and usage.requests == 0:
+                request["tool_choice"] = {"type": "function", "function": {"name": usage.initial_tool}}
             requested_max = request.pop("max_completion_tokens", request.get("max_tokens"))
             final = request.get("tool_choice") == "none"
             if usage.honor_final_limit and final and isinstance(requested_max, int) and requested_max > 0:
@@ -459,7 +462,8 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
     prompt = fixture["prompt"]
     if args.compare_delegation:
         prompt += " " + DELEGATION_INSTRUCTION
-        row.update(orchestration=arm == "candidate", prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest())
+        row.update(orchestration=arm == "candidate", forced_worker_first=arm == "candidate",
+                   prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest())
         if arm == "candidate":
             perrin_flags.append("--orchestrate")
     if harness == "perrin":
@@ -472,7 +476,10 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
         if reserve == "adaptive":
             perrin_flags.extend(("--headless-final-reserve", reserve))
         row.update(budget_hints=hints, final_reserve=reserve, perrin_max_requests=args.perrin_max_requests)
-    usage = ModelUsage(seed, honor_final_limit=harness == "perrin" and bool(args.perrin_turn_timeout))
+    usage = ModelUsage(
+        seed, honor_final_limit=harness == "perrin" and bool(args.perrin_turn_timeout),
+        initial_tool="delegate_subagent" if args.compare_delegation and arm == "candidate" else None,
+    )
     with tempfile.TemporaryDirectory(prefix=f"{order:02d}-{arm}-", dir=work) as trial_tmp:
         trial_dir = Path(trial_tmp)
         state = trial_dir / "state"

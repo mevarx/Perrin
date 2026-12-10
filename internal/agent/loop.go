@@ -811,7 +811,7 @@ func (a *AgentLoop) streamResponseGuarded(ctx context.Context, guard *LoopGuard,
 		}
 
 		var fullResponse strings.Builder
-		holdCompletionText := a.verifiesOnCompletion() && m.completion.changed
+		holdCompletionText := a.verifiesOnCompletion() && (m.completion.changed || m.completion.repairOffered)
 		var fullReasoning strings.Builder
 		var toolCalls []provider.ToolCall
 		var finishReason string
@@ -1052,7 +1052,6 @@ func (a *AgentLoop) handleToolCallsWithVerify(ctx context.Context, toolCalls []p
 	round, err := a.executeToolRound(ctx, toolCalls, m)
 	if round.mutated && a.verifiesOnCompletion() {
 		m.completion.changed = true
-		m.finalVerification = nil
 	}
 	if err != nil || !round.mutated {
 		return err
@@ -1441,6 +1440,7 @@ func (a *AgentLoop) finishToolCalls(ctx context.Context, entries []*preparedTool
 		tc := e.call
 		if e.result.Executed && !e.readOnly && !e.result.SkipVerification {
 			m.verification = VerifySkipped
+			m.finalVerification = nil
 		}
 
 		if e.interrupted {

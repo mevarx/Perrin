@@ -18,15 +18,15 @@ func TestHeadlessCompletionVerificationRepairsAndChecksFreshState(t *testing.T) 
 	p := &headlessScriptProvider{scripts: [][]provider.StreamChunk{
 		{{ToolCalls: []provider.ToolCall{{ID: "edit", Name: "file_write", Args: json.RawMessage(`{"path":"result.txt","content":"wrong\n"}`)}}}},
 		{{Delta: "Premature completion", Done: true}},
-		{{ToolCalls: []provider.ToolCall{{ID: "repair", Name: "file_write", Args: json.RawMessage(`{"path":"result.txt","content":"ready\n"}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "repair", Name: "file_write", Args: json.RawMessage(`{"path":"result.txt","content":"ready\r\n"}`)}}}},
 		{{Delta: "The corrected result is ready", Done: true}},
 	}}
 	loop := newHeadlessLoop(t, p, newHeadlessApprovalGate(headlessPolicy{AutoApprove: []string{"file_write"}}))
 	loop.VerifyOnCompletion = true
 	loop.MaxTurnRequests = 4
-	loop.VerifyCommand = `if ! grep -qx ready result.txt; then echo 'result.go:2:1: expected ready'; exit 1; fi`
+	loop.VerifyCommand = `if ! grep -q '^ready' result.txt; then echo 'result.txt:2:1: expected ready'; exit 1; fi`
 	if runtime.GOOS == "windows" {
-		loop.VerifyCommand = `findstr /x ready result.txt >nul || (echo result.go:2:1: expected ready & exit /b 1)`
+		loop.VerifyCommand = `findstr /b /l ready result.txt >nul || (echo result.txt:2:1: expected ready & exit /b 1)`
 	}
 	if err := loop.ToolRegistry.Register(&tools.FileWriteTool{WorkspaceRoot: loop.WorkspaceRoot, OnModified: loop.Session.TrackModifiedFile}); err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestHeadlessCompletionVerificationRepairsAndChecksFreshState(t *testing.T) 
 		t.Fatalf("terminal evidence mismatch:\n%s", &out)
 	}
 	data, err := os.ReadFile(filepath.Join(loop.WorkspaceRoot, "result.txt"))
-	if err != nil || string(data) != "ready\n" {
+	if err != nil || string(data) != "ready\r\n" {
 		t.Fatalf("repaired result %q, %v", data, err)
 	}
 }
