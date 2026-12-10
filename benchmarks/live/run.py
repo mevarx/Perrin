@@ -178,10 +178,11 @@ def verify(root, fixture, baseline, env, check_cache, response=""):
 
 
 class ModelUsage:
-    def __init__(self, seed, honor_final_limit=False, initial_tool=None):
+    def __init__(self, seed, honor_final_limit=False, initial_review=None):
         self.seed = seed
         self.honor_final_limit = honor_final_limit
-        self.initial_tool = initial_tool
+        self.initial_review = initial_review
+        self.scripted_requests = 0
         self.requests = 0
         self.final_requests = 0
         self.errors = 0
@@ -245,8 +246,8 @@ def model_handler(upstream, usage, openai_model=None, api_key=None):
                 self.send_json(400, {"error": {"message": "benchmark request is too large"}})
                 return
             request = json.loads(self.rfile.read(size))
-            if usage.initial_tool and usage.requests == 0:
-                request["tool_choice"] = {"type": "function", "function": {"name": usage.initial_tool}}
+            if usage.initial_review and usage.requests == 0:
+                return self.start_review(request)
             requested_max = request.pop("max_completion_tokens", request.get("max_tokens"))
             final = request.get("tool_choice") == "none"
             if usage.honor_final_limit and final and isinstance(requested_max, int) and requested_max > 0:
@@ -260,7 +261,7 @@ def model_handler(upstream, usage, openai_model=None, api_key=None):
                 request.update({
                     "model": MODEL, "temperature": 0.2, "top_p": 0.95, "top_k": 20,
                     "min_p": 0.0, "seed": usage.seed, "max_tokens": limit,
-                    "cache_prompt": usage.requests > 0,
+                    "cache_prompt": usage.requests > usage.scripted_requests,
                     "chat_template_kwargs": {"enable_thinking": False},
                 })
             stream = bool(request.get("stream"))
@@ -304,6 +305,21 @@ def model_handler(upstream, usage, openai_model=None, api_key=None):
                     usage.charged_tokens += limit
                 else:
                     usage.charged_tokens += usage.completion_tokens - completed_before
+        def start_review(self, request):
+            calls = {tool["function"]["name"] for tool in request.get("tools", [])}
+            if "delegate_subagent" not in calls or not request.get("stream"):
+                self.send_json(400, {"error": {"message": "delegation calibration requires the streaming worker tool"}})
+                return
+            arguments = json.dumps({"role": "reviewer", "mode": "read_only", "task": usage.initial_review})
+            call = {"index": 0, "id": "benchmark-review", "type": "function",
+                    "function": {"name": "delegate_subagent", "arguments": arguments}}
+            chunk = {"choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
+            usage.requests += 1
+            usage.scripted_requests += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode())
     return Handler
 
 
@@ -478,7 +494,8 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
         row.update(budget_hints=hints, final_reserve=reserve, perrin_max_requests=args.perrin_max_requests)
     usage = ModelUsage(
         seed, honor_final_limit=harness == "perrin" and bool(args.perrin_turn_timeout),
-        initial_tool="delegate_subagent" if args.compare_delegation and arm == "candidate" else None,
+        initial_review=("Inspect the files needed for the task using the minimum read calls and give a brief review. "
+                        + fixture["prompt"]) if args.compare_delegation and arm == "candidate" else None,
     )
     with tempfile.TemporaryDirectory(prefix=f"{order:02d}-{arm}-", dir=work) as trial_tmp:
         trial_dir = Path(trial_tmp)
@@ -508,17 +525,20 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
             row.update(observations, headless_terminal_status=terminal_status)
         result, detail = verify(workspace, fixture, baseline, env, check_cache, response)
 
+    provider_requests = usage.requests - usage.scripted_requests
+    if args.compare_delegation:
+        row.update(relay_requests=usage.requests, scripted_worker_dispatches=usage.scripted_requests)
     row.update({
-        "exit_code": exit_code, "provider_requests": usage.requests, "provider_errors": usage.errors,
+        "exit_code": exit_code, "provider_requests": provider_requests, "provider_errors": usage.errors,
         "provider_usage_reports": usage.reports, "provider_final_requests": usage.final_requests,
         "budget_exhausted": usage.budget_blocked or terminal_status == "budget_exhausted",
-        "prompt_tokens": usage.prompt_tokens if usage.reports == usage.requests and usage.requests else None,
-        "completion_tokens": usage.completion_tokens if usage.reports == usage.requests and usage.requests else None,
+        "prompt_tokens": usage.prompt_tokens if usage.reports == provider_requests and provider_requests else None,
+        "completion_tokens": usage.completion_tokens if usage.reports == provider_requests and provider_requests else None,
         "verification": result, "verification_detail": detail,
     })
     if args.openai and args.token_prices:
         row["token_prices_usd_per_million"] = dict(zip(("input", "output"), args.token_prices))
-        if usage.reports == usage.requests and usage.requests:
+        if usage.reports == provider_requests and provider_requests:
             row["cost_usd"] = sum(count * price for count, price in zip(
                 (usage.prompt_tokens, usage.completion_tokens), args.token_prices,
             )) / 1_000_000

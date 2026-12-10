@@ -88,6 +88,28 @@ func TestHeadlessCompletionRejectsVerificationThatChangesWorkspace(t *testing.T)
 	}
 }
 
+func TestHeadlessCompletionOffersOneRepair(t *testing.T) {
+	p := &headlessScriptProvider{scripts: [][]provider.StreamChunk{
+		{{ToolCalls: []provider.ToolCall{{ID: "edit", Name: "file_write", Args: json.RawMessage(`{"path":"result.txt","content":"first"}`)}}}},
+		{{Delta: "First proposal", Done: true}},
+		{{ToolCalls: []provider.ToolCall{{ID: "repair", Name: "file_write", Args: json.RawMessage(`{"path":"result.txt","content":"second"}`)}}}},
+		{{Delta: "Second proposal", Done: true}},
+	}}
+	loop := newHeadlessLoop(t, p, newHeadlessApprovalGate(headlessPolicy{AutoApprove: []string{"file_write"}}))
+	loop.VerifyOnCompletion = true
+	loop.VerifyCommand = "exit 7"
+	if err := loop.ToolRegistry.Register(&tools.FileWriteTool{WorkspaceRoot: loop.WorkspaceRoot}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runHeadless(t.Context(), strings.NewReader("{\"type\":\"user\",\"text\":\"Write the result\"}\n"), &out, loop); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.specs) != 4 || !strings.Contains(out.String(), `"status":"incomplete"`) || strings.Contains(out.String(), "Second proposal") {
+		t.Fatalf("failed repair did not stop the turn:\n%s", &out)
+	}
+}
+
 func TestHeadlessBlockerSettlesOnlyTheCurrentTurn(t *testing.T) {
 	p := &headlessScriptProvider{scripts: [][]provider.StreamChunk{
 		{{ToolCalls: []provider.ToolCall{{ID: "report", Name: "report_blocker", Args: json.RawMessage(`{"kind":"missing_input","summary":"catalog.csv is missing","next_action":"Provide the approved catalog.csv"}`)}}}},

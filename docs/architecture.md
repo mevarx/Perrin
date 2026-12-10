@@ -482,7 +482,8 @@ unconfirmed check ends the turn as `incomplete`.
 `turn_done.progress.verification` carries the final check and its
 `workspace_revision`. The revision hashes eligible paths, modes, and file
 contents, including dirty and untracked files. The capture respects workspace
-ignore and sensitive-file rules. A change during verification makes the check
+ignore and sensitive-file rules and uses the isolated workspace limits of
+128 MiB and 30,000 files. A change during verification makes the check
 `stale`. Check events and journal entries describe the revision at the time
 of the check. A later edit requires fresh evidence.
 

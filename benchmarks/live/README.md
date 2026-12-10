@@ -150,8 +150,10 @@ request count.
 Use `--compare-delegation` with paired Perrin runs to give the candidate
 read-only delegation tools. Both arms receive the same task and an instruction
 to ask for a read-only review if the tool is available. The benchmark relay
-selects `delegate_subagent` for the candidate's first request so the pair
-measures a worker review. Raw rows include
+returns a scripted `delegate_subagent` call for the candidate's first request
+so the pair measures a worker review across providers. The dispatch occupies
+one relay request slot and consumes no provider tokens. Subsequent requests,
+including the worker's responses, go to the provider. Raw rows include
 worker tokens and the number of identical read or search signatures used by
 both the primary agent and a worker. The relay applies the same combined
 budget to all requests in each trial. Hosted cost estimates use observed

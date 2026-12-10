@@ -75,6 +75,8 @@ In the [paired prompt comparison](../benchmarks/live/results/2026-12-09-lean-pai
 
 The [budget calibration](../benchmarks/live/results/2026-12-10-budget-calibration.md) measured one Qwen pair for budget hints and another for fixed and adaptive final-response reserves. Both reserve settings verified the small edit under the same deadline.
 
+The [delegation calibration](../benchmarks/live/results/2026-12-10-delegation-pair.md) records worker token estimates, request use, and overlapping reads. The deterministic headless checks cover a failed completion check followed by repair, stale verification evidence, and structured blocker results.
+
 ## Reporting requirements
 
 Record one row per attempt. Keep the fixture manifest and exact prompts with the report.
