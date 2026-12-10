@@ -37,6 +37,7 @@ TIMEOUT = 180
 HARNESS_NAMES = ("perrin", "pi", "omp")
 GIT_DATE = "2026-01-01T00:00:00Z"
 QWEN_4B_SHA256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+DELEGATION_INSTRUCTION = "If a delegation tool is available, ask one read-only worker to review the requested change before editing."
 OPENAI_ORIGIN = "https://api.openai.com"
 
 
@@ -177,9 +178,11 @@ def verify(root, fixture, baseline, env, check_cache, response=""):
 
 
 class ModelUsage:
-    def __init__(self, seed, honor_final_limit=False):
+    def __init__(self, seed, honor_final_limit=False, initial_review=None):
         self.seed = seed
         self.honor_final_limit = honor_final_limit
+        self.initial_review = initial_review
+        self.scripted_requests = 0
         self.requests = 0
         self.final_requests = 0
         self.errors = 0
@@ -243,6 +246,8 @@ def model_handler(upstream, usage, openai_model=None, api_key=None):
                 self.send_json(400, {"error": {"message": "benchmark request is too large"}})
                 return
             request = json.loads(self.rfile.read(size))
+            if usage.initial_review and usage.requests == 0:
+                return self.start_review(request)
             requested_max = request.pop("max_completion_tokens", request.get("max_tokens"))
             final = request.get("tool_choice") == "none"
             if usage.honor_final_limit and final and isinstance(requested_max, int) and requested_max > 0:
@@ -256,7 +261,7 @@ def model_handler(upstream, usage, openai_model=None, api_key=None):
                 request.update({
                     "model": MODEL, "temperature": 0.2, "top_p": 0.95, "top_k": 20,
                     "min_p": 0.0, "seed": usage.seed, "max_tokens": limit,
-                    "cache_prompt": usage.requests > 0,
+                    "cache_prompt": usage.requests > usage.scripted_requests,
                     "chat_template_kwargs": {"enable_thinking": False},
                 })
             stream = bool(request.get("stream"))
@@ -300,6 +305,21 @@ def model_handler(upstream, usage, openai_model=None, api_key=None):
                     usage.charged_tokens += limit
                 else:
                     usage.charged_tokens += usage.completion_tokens - completed_before
+        def start_review(self, request):
+            calls = {tool["function"]["name"] for tool in request.get("tools", [])}
+            if "delegate_subagent" not in calls or not request.get("stream"):
+                self.send_json(400, {"error": {"message": "delegation calibration requires the streaming worker tool"}})
+                return
+            arguments = json.dumps({"role": "reviewer", "mode": "read_only", "task": usage.initial_review})
+            call = {"index": 0, "id": "benchmark-review", "type": "function",
+                    "function": {"name": "delegate_subagent", "arguments": arguments}}
+            chunk = {"choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
+            usage.requests += 1
+            usage.scripted_requests += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode())
     return Handler
 
 
@@ -379,6 +399,8 @@ def harness_command(name, executable, state, endpoint, prompt, perrin_turn_timeo
 
 def headless_observations(stdout):
     reads, checks = Counter(), Counter()
+    worker_reads = Counter()
+    workers = {}
     response = []
     terminal_status = None
     for line in stdout.splitlines():
@@ -401,12 +423,34 @@ def headless_observations(stdout):
                     checks[command] += 1
         elif kind == "notice" and (event.get("verification") or {}).get("command"):
             checks[event["verification"]["command"]] += 1
+        elif kind == "subagent_update":
+            worker = event["worker"]
+            tool = worker.get("ToolName")
+            if tool in {"file_read", "code_search"} and not worker.get("ToolFinished"):
+                try:
+                    args = json.loads(worker.get("ToolArgs") or "null")
+                except json.JSONDecodeError:
+                    args = None
+                worker_reads[tool, json.dumps(args, sort_keys=True)] += 1
+            if worker.get("Result"):
+                workers[worker["ID"], worker.get("AttemptID")] = worker["Result"].get("usage")
         elif kind == "turn_done":
             terminal_status = event.get("status")
-    return terminal_status, "".join(response), {
+    observations = {
         "read_calls": reads.total(), "repeated_read_calls": reads.total() - len(reads),
         "check_calls": checks.total(), "repeated_check_calls": checks.total() - len(checks),
     }
+    if workers or worker_reads:
+        usage = [report for report in workers.values() if report]
+        observations.update(
+            worker_attempts=len(workers), worker_read_calls=worker_reads.total(),
+            repeated_read_calls_including_workers=(reads + worker_reads).total() - len(reads.keys() | worker_reads.keys()),
+            shared_read_signatures=len(reads.keys() & worker_reads.keys()),
+            worker_prompt_tokens=sum(report["prompt_tokens"] for report in usage),
+            worker_completion_tokens=sum(report["completion_tokens"] for report in usage),
+            worker_usage_reported=bool(workers) and len(usage) == len(workers) and all(report["provider_reported"] for report in usage),
+        )
+    return terminal_status, "".join(response), observations
 
 
 def trial(args, work, check_cache, arm, fixture_name, round_number, order):
@@ -431,6 +475,13 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
     if harness == "perrin":
         row["prompt_profile"] = "focused" if focused else prompt_profile or "general"
     perrin_flags = []
+    prompt = fixture["prompt"]
+    if args.compare_delegation:
+        prompt += " " + DELEGATION_INSTRUCTION
+        row.update(orchestration=arm == "candidate", forced_worker_first=arm == "candidate",
+                   prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest())
+        if arm == "candidate":
+            perrin_flags.append("--orchestrate")
     if harness == "perrin":
         hints = args.perrin_budget_hints or (arm == "candidate" and args.candidate_budget_hints)
         reserve = args.candidate_final_reserve if arm == "candidate" else "fixed"
@@ -441,7 +492,11 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
         if reserve == "adaptive":
             perrin_flags.extend(("--headless-final-reserve", reserve))
         row.update(budget_hints=hints, final_reserve=reserve, perrin_max_requests=args.perrin_max_requests)
-    usage = ModelUsage(seed, honor_final_limit=harness == "perrin" and bool(args.perrin_turn_timeout))
+    usage = ModelUsage(
+        seed, honor_final_limit=harness == "perrin" and bool(args.perrin_turn_timeout),
+        initial_review=("Inspect the files needed for the task using the minimum read calls and give a brief review. "
+                        + fixture["prompt"]) if args.compare_delegation and arm == "candidate" else None,
+    )
     with tempfile.TemporaryDirectory(prefix=f"{order:02d}-{arm}-", dir=work) as trial_tmp:
         trial_dir = Path(trial_tmp)
         state = trial_dir / "state"
@@ -452,7 +507,7 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
         row["fixture_commit"] = baseline[0][0]
         with model_relay(args.upstream, usage, args.model_id if args.openai else None, args.api_key) as endpoint:
             command, std_input = harness_command(
-                harness, args.executables[arm], state, endpoint, fixture["prompt"],
+                harness, args.executables[arm], state, endpoint, prompt,
                 args.perrin_turn_timeout, args.perrin_go_edit_diagnostics,
                 focused, prompt_profile, perrin_flags,
             )
@@ -470,20 +525,29 @@ def trial(args, work, check_cache, arm, fixture_name, round_number, order):
             row.update(observations, headless_terminal_status=terminal_status)
         result, detail = verify(workspace, fixture, baseline, env, check_cache, response)
 
+    provider_requests = usage.requests - usage.scripted_requests
+    if args.compare_delegation:
+        row.update(relay_requests=usage.requests, scripted_worker_dispatches=usage.scripted_requests)
     row.update({
-        "exit_code": exit_code, "provider_requests": usage.requests, "provider_errors": usage.errors,
+        "exit_code": exit_code, "provider_requests": provider_requests, "provider_errors": usage.errors,
         "provider_usage_reports": usage.reports, "provider_final_requests": usage.final_requests,
         "budget_exhausted": usage.budget_blocked or terminal_status == "budget_exhausted",
-        "prompt_tokens": usage.prompt_tokens if usage.reports == usage.requests and usage.requests else None,
-        "completion_tokens": usage.completion_tokens if usage.reports == usage.requests and usage.requests else None,
+        "prompt_tokens": usage.prompt_tokens if usage.reports == provider_requests and provider_requests else None,
+        "completion_tokens": usage.completion_tokens if usage.reports == provider_requests and provider_requests else None,
         "verification": result, "verification_detail": detail,
     })
     if args.openai and args.token_prices:
         row["token_prices_usd_per_million"] = dict(zip(("input", "output"), args.token_prices))
-        if usage.reports == usage.requests and usage.requests:
+        if usage.reports == provider_requests and provider_requests:
             row["cost_usd"] = sum(count * price for count, price in zip(
                 (usage.prompt_tokens, usage.completion_tokens), args.token_prices,
             )) / 1_000_000
+        if row.get("worker_usage_reported"):
+            row["worker_cost_usd"] = sum(count * price for count, price in zip(
+                (row["worker_prompt_tokens"], row["worker_completion_tokens"]), args.token_prices,
+            )) / 1_000_000
+    elif not args.openai and row.get("worker_attempts"):
+        row["worker_cost_usd"] = 0
     if harness == "perrin" and args.perrin_go_edit_diagnostics:
         row["perrin_go_edit_diagnostics"] = True
     if focused:
@@ -584,6 +648,7 @@ def main():
     parser.add_argument("--fixture", action="append")
     parser.add_argument("--candidate", type=Path, help="Compare two Perrin builds using counterbalanced pairs")
     parser.add_argument("--candidate-revision")
+    parser.add_argument("--compare-delegation", action="store_true", help="Enable workers in the candidate and request a read-only review when available")
     parser.add_argument("--candidate-prompt-profile", choices=("general", "lean"), help="Select the prompt for the candidate arm only")
     parser.add_argument("--candidate-budget-hints", action="store_true", help="Show the model budget in the candidate arm only")
     parser.add_argument("--candidate-final-reserve", choices=("fixed", "adaptive"), default="fixed", help="Set the candidate's final-response time reserve")
@@ -626,6 +691,8 @@ def main():
 
     if args.candidate and args.only_harness not in (None, ["perrin"]):
         parser.error("--candidate compares Perrin builds only")
+    if args.compare_delegation and (not args.candidate or args.perrin_focused_edits):
+        parser.error("--compare-delegation requires paired non-focused Perrin runs")
     if args.candidate_prompt_profile and not args.candidate:
         parser.error("--candidate-prompt-profile requires --candidate")
     if (args.candidate_budget_hints or args.candidate_final_reserve != "fixed") and not args.candidate:

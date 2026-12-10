@@ -374,7 +374,7 @@ func runHeadless(ctx context.Context, in io.Reader, out io.Writer, loop *agent.A
 			stateMu.Lock()
 			terminal := headlessRecord{Type: "turn_done", Metrics: lastTurn, Progress: lastProgress}
 			stateMu.Unlock()
-			if loop.TurnTimeout > 0 || loop.MaxTurnRequests > 0 {
+			if loop.TurnTimeout > 0 || loop.MaxTurnRequests > 0 || loop.VerifyOnCompletion || loop.StructuredBlockers {
 				terminal.Status = "completed"
 				if !ran && strings.TrimSpace(text) != "" {
 					terminal.Status = "cancelled"
@@ -395,6 +395,10 @@ func runHeadless(ctx context.Context, in io.Reader, out io.Writer, loop *agent.A
 				terminal.Status = "budget_exhausted"
 				_ = w.write(terminal)
 				resCh <- headlessTurnResult{}
+			case errors.Is(err, agent.ErrTurnBlocked):
+				terminal.Status = "blocked"
+				_ = w.write(terminal)
+				resCh <- headlessTurnResult{}
 			case agent.IsExitRequest(err):
 				_ = w.write(terminal)
 				resCh <- headlessTurnResult{exit: true}
@@ -403,7 +407,7 @@ func runHeadless(ctx context.Context, in io.Reader, out io.Writer, loop *agent.A
 				// failure — the driver keeps its per-prompt accounting and
 				// the session keeps serving. (A cancelled parent ctx is a
 				// shutdown and still falls through to the error path.)
-				if loop.TurnTimeout > 0 || loop.MaxTurnRequests > 0 {
+				if loop.TurnTimeout > 0 || loop.MaxTurnRequests > 0 || loop.VerifyOnCompletion || loop.StructuredBlockers {
 					terminal.Status = "cancelled"
 				}
 				_ = w.write(terminal)
@@ -556,7 +560,7 @@ func runHeadless(ctx context.Context, in io.Reader, out io.Writer, loop *agent.A
 				// writes its own turn_done when it winds down.
 				for range loop.CancelTurns() {
 					terminal := headlessRecord{Type: "turn_done"}
-					if loop.TurnTimeout > 0 || loop.MaxTurnRequests > 0 {
+					if loop.TurnTimeout > 0 || loop.MaxTurnRequests > 0 || loop.VerifyOnCompletion || loop.StructuredBlockers {
 						terminal.Status = "cancelled"
 					}
 					_ = w.write(terminal)

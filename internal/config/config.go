@@ -197,7 +197,10 @@ type ToolsConfig struct {
 	// VerifyCommand, when set, is run after any provider round that
 	// executed a tool able to modify the workspace.
 	VerifyCommand string `toml:"verify_command"`
-	// GoEditDiagnostics checks edited Go files when no VerifyCommand is set.
+	// VerifyOnCompletion waits for the proposed final response before checking.
+	VerifyOnCompletion bool `toml:"verify_on_completion,omitempty"`
+	// GoEditDiagnostics checks edited Go files before finish-time verification,
+	// or when no VerifyCommand is set.
 	GoEditDiagnostics bool `toml:"go_edit_diagnostics,omitempty"`
 	// VerifyTimeoutSeconds bounds the initial attempt and optional retry together.
 	// Zero or negative uses 120 seconds.
@@ -591,6 +594,9 @@ func decodeConfig(data []byte, cfg *Config, path string) error {
 	}
 	if err := normalizePermissionMode(cfg); err != nil {
 		return fmt.Errorf("config file %s: %w", path, err)
+	}
+	if cfg.Tools.VerifyOnCompletion && strings.TrimSpace(cfg.Tools.VerifyCommand) == "" {
+		return fmt.Errorf("config file %s: tools.verify_on_completion requires tools.verify_command", path)
 	}
 	gateways := append(allGateways(cfg.Provider),
 		namedGateway{"mistral_vibe", cfg.Provider.MistralVibe},

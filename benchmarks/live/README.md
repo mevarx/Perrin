@@ -147,6 +147,18 @@ deadline. `--perrin-budget-hints` enables hints in both arms. Attempt rows recor
 the profile, hints, request cap, reserve policy, and provider final-response
 request count.
 
+Use `--compare-delegation` with paired Perrin runs to give the candidate
+read-only delegation tools. Both arms receive the same task and an instruction
+to ask for a read-only review if the tool is available. The benchmark relay
+returns a scripted `delegate_subagent` call for the candidate's first request
+so the pair measures a worker review across providers. The dispatch occupies
+one relay request slot and consumes no provider tokens. Subsequent requests,
+including the worker's responses, go to the provider. Raw rows include
+worker tokens and the number of identical read or search signatures used by
+both the primary agent and a worker. The relay applies the same combined
+budget to all requests in each trial. Hosted cost estimates use observed
+worker usage and the supplied token prices.
+
 Run the same pair schedule with a dated OpenAI Chat Completions model snapshot
 that supports tool calls. Replace the model flags with `--openai --model-id
 "$BENCH_FRONTIER_MODEL" --runtime-version 'OpenAI Chat Completions'`, export

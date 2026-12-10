@@ -26,6 +26,7 @@ const (
 	VerifyFailed           VerificationStatus = "failed"
 	VerifySkipped          VerificationStatus = "skipped"
 	VerifyTimedOut         VerificationStatus = "timed_out"
+	VerifyStale            VerificationStatus = "stale"
 )
 
 // Label returns the status text used in notices and the worker inspector.
@@ -34,24 +35,26 @@ func (s VerificationStatus) Label() string {
 }
 
 type VerificationEvidence struct {
-	Command         string                   `json:"command"`
-	Workspace       string                   `json:"workspace"`
-	ExecutionPolicy string                   `json:"execution_policy,omitempty"`
-	Status          VerificationStatus       `json:"status"`
-	ExitCode        *int                     `json:"exit_code,omitempty"`
-	DurationMS      int64                    `json:"duration_ms"`
-	Output          string                   `json:"output,omitempty"`
-	Diagnostics     []VerificationDiagnostic `json:"diagnostics,omitempty"`
-	Attempts        []VerificationAttempt    `json:"attempts,omitempty"`
+	Command           string                   `json:"command"`
+	Workspace         string                   `json:"workspace"`
+	WorkspaceRevision string                   `json:"workspace_revision,omitempty"`
+	ExecutionPolicy   string                   `json:"execution_policy,omitempty"`
+	Status            VerificationStatus       `json:"status"`
+	ExitCode          *int                     `json:"exit_code,omitempty"`
+	DurationMS        int64                    `json:"duration_ms"`
+	Output            string                   `json:"output,omitempty"`
+	Diagnostics       []VerificationDiagnostic `json:"diagnostics,omitempty"`
+	Attempts          []VerificationAttempt    `json:"attempts,omitempty"`
 }
 
 // VerificationAttempt preserves each command result when verification retries.
 type VerificationAttempt struct {
-	Status      VerificationStatus       `json:"status"`
-	ExitCode    *int                     `json:"exit_code,omitempty"`
-	DurationMS  int64                    `json:"duration_ms"`
-	Output      string                   `json:"output,omitempty"`
-	Diagnostics []VerificationDiagnostic `json:"diagnostics,omitempty"`
+	Status            VerificationStatus       `json:"status"`
+	ExitCode          *int                     `json:"exit_code,omitempty"`
+	DurationMS        int64                    `json:"duration_ms"`
+	Output            string                   `json:"output,omitempty"`
+	Diagnostics       []VerificationDiagnostic `json:"diagnostics,omitempty"`
+	WorkspaceRevision string                   `json:"workspace_revision,omitempty"`
 }
 
 func (e *VerificationEvidence) recordAttempt(attempt VerificationAttempt) {
@@ -60,6 +63,7 @@ func (e *VerificationEvidence) recordAttempt(attempt VerificationAttempt) {
 	e.DurationMS += attempt.DurationMS
 	e.Output = attempt.Output
 	e.Diagnostics = attempt.Diagnostics
+	e.WorkspaceRevision = attempt.WorkspaceRevision
 }
 
 type VerificationDiagnostic struct {
@@ -69,12 +73,14 @@ type VerificationDiagnostic struct {
 	Message string `json:"message"`
 }
 
-var goDiagnostic = regexp.MustCompile(`^\s*(.+?\.go)(?::([0-9]+)(?::([0-9]+))?)?:\s+(\S.*)$`)
+var sourceDiagnostic = regexp.MustCompile(`^\s*(.+?\.[A-Za-z0-9_-]+)(?::([0-9]+)(?::([0-9]+))?)?:\s+(\S.*)$`)
+
+var errVerificationWorkspaceChanged = errors.New("workspace files changed during verification")
 
 func verificationDiagnostics(output string) []VerificationDiagnostic {
 	var diagnostics []VerificationDiagnostic
 	for text := range strings.SplitSeq(output, "\n") {
-		fields := goDiagnostic.FindStringSubmatch(text)
+		fields := sourceDiagnostic.FindStringSubmatch(text)
 		if fields == nil {
 			continue
 		}
@@ -98,13 +104,17 @@ func (a *AgentLoop) skippedVerification() VerificationEvidence {
 // runAutoVerify executes the configured verification in this loop's workspace.
 // A configured command is explicit opt-in, the same as before.
 func (a *AgentLoop) runAutoVerify(ctx context.Context) VerificationStatus {
+	return a.runVerification(ctx, false).Status
+}
+
+func (a *AgentLoop) runVerification(ctx context.Context, completion bool) VerificationEvidence {
 	evidence := a.skippedVerification()
 	command := strings.TrimSpace(a.VerifyCommand)
 	if command == "" || ctx.Err() != nil {
 		if a.isChildAgent {
 			a.verification = append(a.verification, evidence)
 		}
-		return evidence.Status
+		return evidence
 	}
 	timeout := a.VerifyTimeout
 	if timeout <= 0 {
@@ -120,13 +130,16 @@ func (a *AgentLoop) runAutoVerify(ctx context.Context) VerificationStatus {
 		}
 	}
 
-	first, retryable := a.runVerificationAttempt(vctx, command, evidence.Command, scrub)
+	first, retryable := a.runVerificationAttempt(vctx, command, evidence.Command, scrub, completion)
 	evidence.recordAttempt(first)
 	if first.Status == VerifySkipped {
 		if a.isChildAgent {
 			a.verification = append(a.verification, evidence)
 		}
-		return evidence.Status
+		if completion {
+			a.emit(LoopEvent{Kind: EventNotice, Text: "[auto-verify] " + first.Output, Verification: &evidence})
+		}
+		return evidence
 	}
 
 	id := session.GenerateID()
@@ -134,7 +147,7 @@ func (a *AgentLoop) runAutoVerify(ctx context.Context) VerificationStatus {
 	// Recovery can then inspect that result alongside the pending intent.
 	saved := a.persistVerification(id, evidence)
 	if a.VerifyRetryOnFailure && retryable && saved && vctx.Err() == nil {
-		second, _ := a.runVerificationAttempt(vctx, command, evidence.Command, scrub)
+		second, _ := a.runVerificationAttempt(vctx, command, evidence.Command, scrub, completion)
 		if second.Status != VerifySkipped {
 			evidence.Attempts = []VerificationAttempt{first, second}
 			evidence.recordAttempt(second)
@@ -153,12 +166,26 @@ func (a *AgentLoop) runAutoVerify(ctx context.Context) VerificationStatus {
 		a.Session.AddMessage(provider.Message{Role: "user", Content: message})
 	}
 	a.emit(LoopEvent{Kind: EventNotice, Text: notice, Verification: &evidence})
-	return evidence.Status
+	return evidence
 }
 
-func (a *AgentLoop) runVerificationAttempt(ctx context.Context, command, summary string, scrub []string) (VerificationAttempt, bool) {
+func (a *AgentLoop) runVerificationAttempt(ctx context.Context, command, summary string, scrub []string, completion bool) (VerificationAttempt, bool) {
 	if ctx.Err() != nil {
 		return VerificationAttempt{Status: VerifySkipped}, false
+	}
+	var snapshot *workerBaseline
+	var revision string
+	if completion {
+		var err error
+		snapshot, err = a.captureVerificationWorkspace(ctx)
+		if err != nil {
+			output, _ := tools.RedactToolOutput("Could not capture the workspace for verification: " + err.Error())
+			return VerificationAttempt{Status: VerifySkipped, Output: output}, false
+		}
+		revision = snapshot.revision()
+	}
+	if ctx.Err() != nil {
+		return VerificationAttempt{Status: VerifySkipped, Output: "Verification expired before it could start."}, false
 	}
 	settle, err := a.mutationRecorder()(tools.MutationIntent{Name: "verify_command", Summary: summary})
 	if err != nil {
@@ -168,7 +195,7 @@ func (a *AgentLoop) runVerificationAttempt(ctx context.Context, command, summary
 
 	out := &cappedBuffer{limit: maxVerifyOutput}
 	started := time.Now()
-	err = a.runVerificationCommand(ctx, command, scrub, out)
+	err = a.runVerificationCommand(ctx, command, scrub, out, snapshot)
 	duration := time.Since(started).Milliseconds()
 	ctxErr := ctx.Err()
 	output := strings.TrimSpace(out.String())
@@ -188,14 +215,28 @@ func (a *AgentLoop) runVerificationAttempt(ctx context.Context, command, summary
 		}
 	}
 
-	attempt := VerificationAttempt{DurationMS: duration, Output: output, Diagnostics: diagnostics}
+	attempt := VerificationAttempt{DurationMS: duration, Output: output, Diagnostics: diagnostics, WorkspaceRevision: revision}
 	code := exitCode(err)
 	switch {
 	case ctxErr == context.DeadlineExceeded:
 		attempt.Status = VerifyTimedOut
+	case errors.Is(err, errVerificationWorkspaceChanged):
+		attempt.Status = VerifyStale
+		attempt.Output = "Workspace files changed during verification."
+		code = 0
 	case err == nil && ctxErr == nil:
 		attempt.Status = VerifyPassed
 		code = 0
+		if completion {
+			current, captureErr := a.captureVerificationWorkspace(ctx)
+			if captureErr != nil || current.revision() != revision {
+				attempt.Status = VerifyStale
+				attempt.Output = "The checked workspace revision could not be confirmed after verification."
+				if captureErr == nil {
+					attempt.Output = "Workspace files changed during verification."
+				}
+			}
+		}
 	default:
 		attempt.Status = VerifyFailed
 	}
@@ -231,6 +272,8 @@ func (a *AgentLoop) persistVerification(id string, evidence VerificationEvidence
 
 func (e VerificationEvidence) notifications(timeout time.Duration) (notice, message string) {
 	switch e.Status {
+	case VerifyStale:
+		return "[auto-verify] " + e.Output, ""
 	case VerifyPassed:
 		return fmt.Sprintf("[auto-verify] %s passed", e.Command), ""
 	case VerifyPassedAfterRetry:
@@ -267,22 +310,36 @@ func (e VerificationEvidence) notifications(timeout time.Duration) (notice, mess
 	return notice, message
 }
 
-func (a *AgentLoop) runVerificationCommand(ctx context.Context, command string, scrub []string, out *cappedBuffer) error {
+func (a *AgentLoop) runVerificationCommand(ctx context.Context, command string, scrub []string, out *cappedBuffer, snapshot *workerBaseline) error {
 	runner := a.WorkerSettings.Runner
 	root := a.WorkspaceRoot
 	if runner.Restricted() && !a.isChildAgent {
 		// Verify the combined eligible tree without exposing the parent's
 		// ignored files, Git metadata, or writes from the verification run.
-		baseline, err := captureWorkerBaseline(ctx, root, a.WorkerSettings.SensitivePatterns)
-		if err != nil {
-			return fmt.Errorf("capture workspace for restricted verification: %w", err)
+		checkRevision := snapshot != nil
+		if snapshot == nil {
+			var err error
+			snapshot, err = captureWorkerBaseline(ctx, root, a.WorkerSettings.SensitivePatterns)
+			if err != nil {
+				return fmt.Errorf("capture workspace for restricted verification: %w", err)
+			}
 		}
-		checkout, _, err := baseline.checkout(ctx)
+		checkout, _, err := snapshot.checkout(ctx)
 		if err != nil {
 			return fmt.Errorf("create workspace for restricted verification: %w", err)
 		}
 		defer os.RemoveAll(checkout)
-		root = checkout
+		if err := runner.Run(ctx, checkout, command, scrub, out, out); err != nil || !checkRevision {
+			return err
+		}
+		files, err := workspaceFiles(ctx, checkout, snapshot.source, snapshot.matcher, snapshot.files)
+		if err != nil {
+			return fmt.Errorf("confirm restricted verification workspace: %w", err)
+		}
+		if (&workerBaseline{files: files}).revision() != snapshot.revision() {
+			return errVerificationWorkspaceChanged
+		}
+		return nil
 	}
 	return runner.Run(ctx, root, command, scrub, out, out)
 }

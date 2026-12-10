@@ -28,7 +28,7 @@ const (
 
 func (a *AgentLoop) checksGoEdits() bool {
 	return a.GoEditDiagnostics && !a.WorkerSettings.Runner.Restricted() &&
-		strings.TrimSpace(a.VerifyCommand) == "" && (a.Approval == nil || !a.Approval.IsDenied(goEditCheck))
+		(strings.TrimSpace(a.VerifyCommand) == "" || a.verifiesOnCompletion()) && (a.Approval == nil || !a.Approval.IsDenied(goEditCheck))
 }
 
 func (a *AgentLoop) runGoEditDiagnostics(ctx context.Context, edited map[string]struct{}) VerificationStatus {

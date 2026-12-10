@@ -49,7 +49,7 @@ func TestHeadlessWorkerStructuredResults(t *testing.T) {
 			if hasSchema != fixture.schema {
 				return nil, fmt.Errorf("unexpected schema prompt for %s", fixture.provider)
 			}
-			return []provider.StreamChunk{{Delta: fixture.output}, {Done: true}}, nil
+			return []provider.StreamChunk{{Delta: fixture.output}, {Done: true, Usage: &provider.Usage{PromptTokens: 100, CompletionTokens: 20}}}, nil
 		}})
 	}
 	loop.SetOrchestration(agent.OrchestrationConfig{Enabled: true, MaxConcurrent: 4})
@@ -78,6 +78,10 @@ func TestHeadlessWorkerStructuredResults(t *testing.T) {
 	data, _ := valid["result"].(map[string]any)
 	if valid["status"] != "done" || data["count"] != float64(3) || valid["result_error"] != nil {
 		t.Fatalf("valid result = %+v", valid)
+	}
+	usage, _ := valid["usage"].(map[string]any)
+	if usage["prompt_tokens"] != float64(100) || usage["completion_tokens"] != float64(20) || usage["provider_reported"] != true {
+		t.Fatalf("worker usage = %+v", usage)
 	}
 	shapeError, _ := mismatch["result_error"].(map[string]any)
 	if mismatch["status"] != "error" || mismatch["result"] != nil || mismatch["final"] != nil ||

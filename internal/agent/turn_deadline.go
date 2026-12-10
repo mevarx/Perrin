@@ -8,18 +8,22 @@ import (
 	"time"
 
 	"github.com/mevarx/Perrin/internal/provider"
+	"github.com/mevarx/Perrin/internal/tools"
 )
 
 var (
 	ErrTurnDeadline   = errors.New("turn deadline exceeded")
 	ErrTurnIncomplete = errors.New("turn ended without a complete response")
+	ErrTurnBlocked    = errors.New("turn blocked by an external prerequisite")
 )
 
 // TurnProgress describes acknowledged file changes and the latest applicable
 // automatic verification. A passing command is evidence about the checks it ran.
 type TurnProgress struct {
-	ModifiedFiles      []string           `json:"modified_files"`
-	VerificationStatus VerificationStatus `json:"verification_status"`
+	ModifiedFiles      []string              `json:"modified_files"`
+	VerificationStatus VerificationStatus    `json:"verification_status"`
+	Verification       *VerificationEvidence `json:"verification,omitempty"`
+	Blocker            *tools.BlockerReport  `json:"blocker,omitempty"`
 }
 
 const deadlineSummary = "Time is nearly up. In at most two short sentences, describe the changes already made and what remains unverified or incomplete. Finish now without calling tools."
@@ -64,7 +68,7 @@ func (a *AgentLoop) turnProgress(m *turnMetrics) *TurnProgress {
 		}
 	}
 	slices.Sort(paths)
-	return &TurnProgress{ModifiedFiles: paths, VerificationStatus: m.verification}
+	return &TurnProgress{ModifiedFiles: paths, VerificationStatus: m.verification, Verification: m.finalVerification, Blocker: m.blocker}
 }
 
 func (a *AgentLoop) openDeadlineSummary(ctx context.Context, p provider.Provider, model string, history []provider.Message) (<-chan provider.StreamChunk, error) {

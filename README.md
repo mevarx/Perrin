@@ -116,6 +116,11 @@ budget. For example, use `perrin --headless --headless-budget-hints
 `--headless-final-reserve adaptive` estimates time for the final response
 within the same deadline. [Headless budgets](docs/architecture.md#headless-turn-budgets)
 
+Set `verify_on_completion = true` in `[tools]` to run your `verify_command`
+when the model finishes an edit. Use `--headless-structured-blockers` to
+get a machine-readable report when an external prerequisite is missing.
+[Completion checks and blockers](docs/architecture.md#completion-checks-and-blockers)
+
 ### In-Session Slash Commands
 
 | Command | Purpose |
