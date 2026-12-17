@@ -160,6 +160,7 @@ func (a *AgentLoop) prepareTurnRequest(ctx context.Context, history []provider.M
 // truncation path with an explicit notice rather than silently dropping turns.
 func (a *AgentLoop) openStream(ctx context.Context, p provider.Provider, model string, history []provider.Message, m *turnMetrics) (<-chan provider.StreamChunk, error) {
 	recoveries := 0
+	truncatedOnce := false
 	for {
 		request, err := a.prepareTurnRequest(ctx, history, m)
 		if err != nil {
@@ -178,12 +179,17 @@ func (a *AgentLoop) openStream(ctx context.Context, p provider.Provider, model s
 
 		if recoveries >= maxOverflowRecoveries {
 			// Second overflow: the window is still too small after compaction.
-			// Fall through to truncation once, and never loop.
+			// Fall through to truncation at most once, and never loop.
+			if truncatedOnce {
+				a.emit(LoopEvent{Kind: EventNotice, Text: "[Context overflow again after truncation: history cannot be reduced further, so the request was not retried.]"})
+				return nil, fmt.Errorf("stream error: %w", err)
+			}
 			truncated, dropped := a.ContextManager.TruncateReport(a.Session.History())
 			if dropped == 0 {
 				a.emit(LoopEvent{Kind: EventNotice, Text: "[Context overflow again after automatic compaction: no older turns remain to drop, so the request was not retried.]"})
 				return nil, fmt.Errorf("stream error: %w", err)
 			}
+			truncatedOnce = true
 			a.emit(LoopEvent{Kind: EventNotice, Text: fmt.Sprintf("[Context overflow again after automatic compaction: dropped %d earlier turns and retried once with truncated history.]", dropped)})
 			history = truncated
 			continue
@@ -206,6 +212,7 @@ func (a *AgentLoop) openStream(ctx context.Context, p provider.Provider, model s
 		truncated, dropped := a.ContextManager.TruncateReport(a.Session.History())
 		if dropped > 0 {
 			changed = true
+			truncatedOnce = true
 			a.emit(LoopEvent{Kind: EventNotice, Text: fmt.Sprintf("[Context overflow: dropped %d earlier turns without summarization before the retry.]", dropped)})
 		}
 		if !changed {
