@@ -324,13 +324,16 @@ func (b *Broker[T]) deliverMust(ctx context.Context, s *subscription[T], ev Even
 			return
 		}
 		if s.enqueueLocked(ev) {
+			if s.count() < uint64(len(s.ring)) {
+				s.signalSpace()
+			}
 			b.mu.Unlock()
 			return
 		}
 		b.mu.Unlock()
 
-		// Queue full: wait for a freed slot, the per-subscriber deadline, or
-		// cancellation — whichever comes first.
+		// Queue full: wait for a freed slot, subscriber shutdown, the
+		// per-subscriber deadline, or cancellation — whichever comes first.
 		wait := time.Until(deadline)
 		if wait <= 0 {
 			b.mustDeliverDrop(s)
@@ -340,9 +343,9 @@ func (b *Broker[T]) deliverMust(ctx context.Context, s *subscription[T], ev Even
 		select {
 		case <-s.space:
 			timer.Stop()
-		case <-s.wake:
-			// A wake can also mean the subscriber stopped; re-check under lock.
+		case <-s.done:
 			timer.Stop()
+			return
 		case <-ctx.Done():
 			timer.Stop()
 			b.mustDeliverDrop(s)
@@ -355,6 +358,12 @@ func (b *Broker[T]) deliverMust(ctx context.Context, s *subscription[T], ev Even
 }
 
 func (b *Broker[T]) mustDeliverDrop(s *subscription[T]) {
+	b.mu.Lock()
+	closed := b.closed || s.closed
+	b.mu.Unlock()
+	if closed {
+		return
+	}
 	b.mustDeliverDropCount.Add(1)
 	s.closeOverflow()
 }
