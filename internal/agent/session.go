@@ -27,10 +27,15 @@ type Session struct {
 	// coalesced write; persistTimer schedules the flush. Both are guarded by
 	// mu so queue order matches in-memory append order. Terminal transitions
 	// (tool results, turn end, abort) flush synchronously via FlushMessages.
-	persistQueue []provider.Message
+	persistQueue []queuedMessage
 	persistTimer *time.Timer
 	persistMu    sync.Mutex
 	mu           sync.RWMutex
+}
+
+type queuedMessage struct {
+	sessionID string
+	msg       provider.Message
 }
 
 // persistDebounce coalesces a burst of message appends into one write batch
@@ -114,7 +119,7 @@ func (s *Session) AddMessage(msg provider.Message) {
 	// queue the write under the same lock as the append so persisted
 	// order matches in-memory order. The flush itself runs outside the lock.
 	if st != nil && id != "" {
-		s.persistQueue = append(s.persistQueue, redactedForPersistence(msg))
+		s.persistQueue = append(s.persistQueue, queuedMessage{sessionID: id, msg: redactedForPersistence(msg)})
 		if s.persistTimer == nil {
 			s.persistTimer = time.AfterFunc(persistDebounce, s.flushPersist)
 		}
@@ -143,15 +148,17 @@ func (s *Session) flushPersist() {
 		s.persistTimer = nil
 	}
 	st := s.store
-	id := s.id
 	s.mu.Unlock()
 
-	if st == nil || id == "" || len(queue) == 0 {
+	if st == nil || len(queue) == 0 {
 		return
 	}
-	for _, msg := range queue {
-		if err := st.AppendMessage(id, msg); err != nil {
-			slog.Warn("failed to persist message", "session", id, "error", err)
+	for _, item := range queue {
+		if item.sessionID == "" {
+			continue
+		}
+		if err := st.AppendMessage(item.sessionID, item.msg); err != nil {
+			slog.Warn("failed to persist message", "session", item.sessionID, "error", err)
 		}
 	}
 }
@@ -340,12 +347,28 @@ func (s *Session) SetModel(model string) {
 }
 
 func (s *Session) Clear() {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
 	s.mu.Lock()
 	s.messages = nil
 	st := s.store
 	id := s.id
 	p := s.providerName
 	m := s.model
+	if len(s.persistQueue) > 0 {
+		kept := s.persistQueue[:0]
+		for _, item := range s.persistQueue {
+			if item.sessionID != id {
+				kept = append(kept, item)
+			}
+		}
+		s.persistQueue = kept
+		if len(s.persistQueue) == 0 && s.persistTimer != nil {
+			s.persistTimer.Stop()
+			s.persistTimer = nil
+		}
+	}
 	s.mu.Unlock()
 
 	if st != nil && id != "" {
