@@ -54,14 +54,14 @@ applies only to the gateway proxy.
 
 ## The 24 built-in providers
 
-### OpenAI-compatible gateways (20)
+### OpenAI-compatible gateways (21)
 
 | Provider | `--provider` | Default base URL | Default model | API key variable |
 | :-- | :-- | :-- | :-- | :-- |
 | OmniRoute (local) | `omniroute` | `http://127.0.0.1:20128/v1` | `auto` | — |
 | OpenAI | `openai` | `https://api.openai.com/v1` | `gpt-6.2-sol` | `OPENAI_API_KEY` |
 | Google Gemini | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.5-flash` | `GEMINI_API_KEY` |
-| GreenPT | `greenpt` | `https://api.greenpt.ai/v1` | `glm-5.3-flash` | `GREENPT_API_KEY` |
+| GreenPT | `greenpt` | `https://api.greenpt.ai/v1` | `deepseek-v4.1-flash-1214` | `GREENPT_API_KEY` |
 | Groq | `groq` | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` | `GROQ_API_KEY` |
 | OpenRouter | `openrouter` | `https://openrouter.ai/api/v1` | `anthropic/claude-sonnet-4.5` | `OPENROUTER_API_KEY` |
 | Qwen (DashScope) | `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3.8-max` | `DASHSCOPE_API_KEY` |
@@ -82,6 +82,8 @@ applies only to the gateway proxy.
 
 Notes:
 
+- With GreenPT API credits, run `perrin --provider greenpt --model glm-5.4`
+  to override the default for a single session.
 - **OmniRoute and Hermes are local.** Their defaults point at loopback ports, and
   OmniRoute ships with no key variable at all. Plain HTTP is accepted only for
   loopback, which is why they work without TLS.

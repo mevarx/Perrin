@@ -323,7 +323,7 @@ func DefaultConfig() Config {
 			GreenPT: GatewayConfig{
 				BaseURL:      "https://api.greenpt.ai/v1",
 				APIKeyEnv:    "GREENPT_API_KEY",
-				DefaultModel: "glm-5.3-flash",
+				DefaultModel: "deepseek-v4.1-flash-1214",
 			},
 			Groq: GatewayConfig{
 				BaseURL:      "https://api.groq.com/openai/v1",

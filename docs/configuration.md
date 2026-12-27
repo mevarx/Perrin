@@ -125,7 +125,7 @@ Built-in defaults:
 | `omniroute` | `http://127.0.0.1:20128/v1` | — | `auto` |
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-6.2-sol` |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | `gemini-3.5-flash` |
-| `greenpt` | `https://api.greenpt.ai/v1` | `GREENPT_API_KEY` | `glm-5.3-flash` |
+| `greenpt` | `https://api.greenpt.ai/v1` | `GREENPT_API_KEY` | `deepseek-v4.1-flash-1214` |
 | `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-4.5` |
 | `anthropic` | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
