@@ -208,6 +208,7 @@ func TestDefaultConfig_BuiltinProviders(t *testing.T) {
 	checks := map[string]GatewayConfig{
 		"openai":       cfg.Provider.OpenAI,
 		"gemini":       cfg.Provider.Gemini,
+		"greenpt":      cfg.Provider.GreenPT,
 		"groq":         cfg.Provider.Groq,
 		"openrouter":   cfg.Provider.OpenRouter,
 		"anthropic":    cfg.Provider.Anthropic,
