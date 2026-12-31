@@ -1,10 +1,10 @@
 # Providers
 
-Perrin supports **24 built-in providers** (21 OpenAI-compatible gateways plus 3 native dialects) and any number of custom OpenAI-compatible endpoints. All providers expose the same `Provider` interface (`Name`, `Models`, `Stream`), so switching models or delegating across providers never changes how tools, approvals, hooks, or sessions work.
+Perrin supports **25 built-in providers** (22 OpenAI-compatible gateways plus 3 native dialects) and any number of custom OpenAI-compatible endpoints. All providers expose the same `Provider` interface (`Name`, `Models`, `Stream`), so switching models or delegating across providers never changes how tools, approvals, hooks, or sessions work.
 
 - [Startup and interactive setup](#startup-and-interactive-setup)
 - [How a provider is selected](#how-a-provider-is-selected)
-- [The 24 built-in providers](#the-24-built-in-providers)
+- [The 25 built-in providers](#the-25-built-in-providers)
 - [Choosing and switching models](#choosing-and-switching-models)
 - [Multi-provider orchestration](#multi-provider-orchestration)
 - [Usage reporting and `stream_usage`](#usage-reporting)
@@ -42,7 +42,7 @@ There are three implementation dialects behind the names:
 
 | Dialect | Used by | What it speaks |
 | :-- | :-- | :-- |
-| OpenAI-compatible gateway proxy | 21 built-ins + every custom endpoint | `POST {base_url}/chat/completions`, `GET {base_url}/models`, SSE |
+| OpenAI-compatible gateway proxy | 22 built-ins + every custom endpoint | `POST {base_url}/chat/completions`, `GET {base_url}/models`, SSE |
 | Native Anthropic | `anthropic` | `POST {base_url}/messages`, SSE, `x-api-key` + `anthropic-version` |
 | GitHub Copilot | `copilot` | OpenAI-compatible chat at the API base returned by a GitHub token exchange |
 | Ollama | `ollama` | `POST /api/chat` (NDJSON), `GET /api/tags` |
@@ -52,9 +52,9 @@ keys under `[provider.anthropic]`, Copilot has its own OAuth/editor settings, an
 Ollama has a host plus an optional default model. `[provider] stream_usage`
 applies only to the gateway proxy.
 
-## The 24 built-in providers
+## The 25 built-in providers
 
-### OpenAI-compatible gateways (21)
+### OpenAI-compatible gateways (22)
 
 | Provider | `--provider` | Default base URL | Default model | API key variable |
 | :-- | :-- | :-- | :-- | :-- |
@@ -63,6 +63,7 @@ applies only to the gateway proxy.
 | Google Gemini | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.5-flash` | `GEMINI_API_KEY` |
 | GreenPT | `greenpt` | `https://api.greenpt.ai/v1` | `deepseek-v4.1-flash-1214` | `GREENPT_API_KEY` |
 | Groq | `groq` | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` | `GROQ_API_KEY` |
+| MartLLM | `martllm` | `https://api.martllm.com/v1` | `deepseek/deepseek-v4.1-flash` | `MARTLLM_API_KEY` |
 | OpenRouter | `openrouter` | `https://openrouter.ai/api/v1` | `anthropic/claude-sonnet-4.5` | `OPENROUTER_API_KEY` |
 | Qwen (DashScope) | `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3.8-max` | `DASHSCOPE_API_KEY` |
 | Kimi (Moonshot) | `kimi` | `https://api.moonshot.ai/v1` | `kimi-k3.1-pro` | `MOONSHOT_API_KEY` |

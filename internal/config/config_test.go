@@ -210,6 +210,7 @@ func TestDefaultConfig_BuiltinProviders(t *testing.T) {
 		"gemini":       cfg.Provider.Gemini,
 		"greenpt":      cfg.Provider.GreenPT,
 		"groq":         cfg.Provider.Groq,
+		"martllm":      cfg.Provider.MartLLM,
 		"openrouter":   cfg.Provider.OpenRouter,
 		"anthropic":    cfg.Provider.Anthropic,
 		"qwen":         cfg.Provider.Qwen,
