@@ -165,6 +165,7 @@ type ProviderConfig struct {
 	OmniRoute   GatewayConfig            `toml:"omniroute"`
 	OpenAI      GatewayConfig            `toml:"openai"`
 	Gemini      GatewayConfig            `toml:"gemini"`
+	GreenPT     GatewayConfig            `toml:"greenpt"`
 	Groq        GatewayConfig            `toml:"groq"`
 	OpenRouter  GatewayConfig            `toml:"openrouter"`
 	Anthropic   GatewayConfig            `toml:"anthropic"`
@@ -318,6 +319,11 @@ func DefaultConfig() Config {
 				BaseURL:      "https://generativelanguage.googleapis.com/v1beta/openai",
 				APIKeyEnv:    "GEMINI_API_KEY",
 				DefaultModel: "gemini-3.5-flash",
+			},
+			GreenPT: GatewayConfig{
+				BaseURL:      "https://api.greenpt.ai/v1",
+				APIKeyEnv:    "GREENPT_API_KEY",
+				DefaultModel: "deepseek-v4.1-flash-1214",
 			},
 			Groq: GatewayConfig{
 				BaseURL:      "https://api.groq.com/openai/v1",
@@ -503,6 +509,7 @@ func allGateways(p ProviderConfig) []namedGateway {
 		{"omniroute", p.OmniRoute},
 		{"openai", p.OpenAI},
 		{"gemini", p.Gemini},
+		{"greenpt", p.GreenPT},
 		{"groq", p.Groq},
 		{"openrouter", p.OpenRouter},
 		{"anthropic", p.Anthropic},
@@ -865,6 +872,8 @@ func gatewayConfigPtr(cfg *Config, providerName string) *GatewayConfig {
 		return &cfg.Provider.OpenAI
 	case "gemini":
 		return &cfg.Provider.Gemini
+	case "greenpt":
+		return &cfg.Provider.GreenPT
 	case "groq":
 		return &cfg.Provider.Groq
 	case "openrouter":
