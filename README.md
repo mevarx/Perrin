@@ -76,7 +76,7 @@ perrin --provider ollama
 
 ## Capabilities
 
-- **24 built-in providers + custom endpoints**: Ollama, OpenAI, Anthropic, Gemini, GitHub Copilot, xAI, Mistral, Mistral Vibe, MiniMax, DeepSeek, GreenPT, Groq, OpenRouter, Together, Fireworks, Cerebras, Zhipu, NVIDIA NIM, OpenCode Go, Command Code, Qwen, Kimi, Hermes Agent, and OmniRoute, plus `perrin provider add` for any OpenAI-compatible or `llama.cpp` server.
+- **25 built-in providers + custom endpoints**: Ollama, OpenAI, Anthropic, Gemini, GitHub Copilot, xAI, Mistral, Mistral Vibe, MiniMax, DeepSeek, GreenPT, Groq, MartLLM, OpenRouter, Together, Fireworks, Cerebras, Zhipu, NVIDIA NIM, OpenCode Go, Command Code, Qwen, Kimi, Hermes Agent, and OmniRoute, plus `perrin provider add` for any OpenAI-compatible or `llama.cpp` server.
 - **Multi-provider orchestration (`/orchestrate`)**: run planning on one provider/model and dispatch single or parallel worker subagents (`delegate_subagent`, `delegate_parallel`) onto another, with a live `Ctrl+A` read-only subagent inspector.
 - **Built-in tools + MCP**: `file_read`, `code_search`, `plan`, `scratchpad`, `memory_search`, `memory_manage`, `skill_view`, `skill_manage`, `file_write`, `file_patch`, `shell_exec`, plus any `stdio` MCP server via `perrin mcp add`.
 - **Persistent cross-session memory**: SQLite + FTS5 long-term memory with workspace isolation, secret redaction, pin/lock controls, cross-session transcript search, and owner-only Markdown mirrors (`USER.md` and per-workspace `MEMORY.md`) injected into the cache-stable system prompt prefix.
@@ -230,7 +230,7 @@ Project context is loaded from `AGENTS.md`, `.perrin/AGENTS.md`, or `docs/AGENTS
 
 ## Docs
 
-- [Providers & Setup](docs/providers.md) — all 24 built-in providers, Copilot OAuth, custom endpoints, Ollama, llama.cpp
+- [Providers & Setup](docs/providers.md) — all 25 built-in providers, Copilot OAuth, custom endpoints, Ollama, llama.cpp
 - [Configuration](docs/configuration.md) — complete TOML schema, CLI flags, env vars, platform paths
 - [Architecture](docs/architecture.md) — engine loop, orchestration, pubsub bus, compaction, TUI internals
 - [Hooks](docs/hooks.md) — 13 lifecycle events, stdin/stdout JSON wire, exit codes, security invariants

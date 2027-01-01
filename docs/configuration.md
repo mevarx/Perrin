@@ -127,6 +127,7 @@ Built-in defaults:
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | `gemini-3.5-flash` |
 | `greenpt` | `https://api.greenpt.ai/v1` | `GREENPT_API_KEY` | `deepseek-v4.1-flash-1214` |
 | `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| `martllm` | `https://api.martllm.com/v1` | `MARTLLM_API_KEY` | `deepseek/deepseek-v4.1-flash` |
 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-4.5` |
 | `anthropic` | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `qwen3.8-max` |
@@ -425,7 +426,7 @@ the in-app picker (`Ctrl+T`).
 | `OLLAMA_HOST` | Ollama endpoint when `[provider.ollama] host` is empty. Bare hosts mean HTTP (except `ollama.com`, which means HTTPS); `http`/`https` select ports 80/443; a path after the first `/` becomes the URL path; unparsable values fall back to `127.0.0.1:11434`. |
 | `OLLAMA_AUTH` | Non-empty enables ed25519 request signing; unparsable values count as enabled. Requests to `ollama.com` are always signed. |
 | `GITHUB_COPILOT_TOKEN` | GitHub OAuth token for Copilot (unless `oauth_token_env` renames it). The saved token file is used when this is empty. |
-| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GREENPT_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DASHSCOPE_API_KEY`, `MOONSHOT_API_KEY`, `HERMES_API_SERVER_KEY`, `XAI_API_KEY`, `MISTRAL_API_KEY`, `MINIMAX_API_KEY`, `DEEPSEEK_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`, `CEREBRAS_API_KEY`, `ZHIPU_API_KEY`, `NVIDIA_API_KEY` | Default key variables for the built-in providers. Changing `api_key_env` changes which name is read. |
+| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GREENPT_API_KEY`, `GROQ_API_KEY`, `MARTLLM_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DASHSCOPE_API_KEY`, `MOONSHOT_API_KEY`, `HERMES_API_SERVER_KEY`, `XAI_API_KEY`, `MISTRAL_API_KEY`, `MINIMAX_API_KEY`, `DEEPSEEK_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`, `CEREBRAS_API_KEY`, `ZHIPU_API_KEY`, `NVIDIA_API_KEY` | Default key variables for the built-in providers. Changing `api_key_env` changes which name is read. |
 | `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | Platform directory bases (see below). |
 
 There is no `PERRIN_CONFIG`, `PERRIN_MODEL` or `PERRIN_HOME`; use `--config`,

@@ -158,7 +158,7 @@ func main() {
 
 // gatewayProviderNames lists built-in OpenAI-compatible providers served by GatewayProxyProvider.
 var gatewayProviderNames = []string{
-	"omniroute", "openai", "gemini", "greenpt", "groq", "openrouter", "qwen", "kimi",
+	"omniroute", "openai", "gemini", "greenpt", "groq", "martllm", "openrouter", "qwen", "kimi",
 	"hermes", "xai", "mistral", "mistral-vibe", "minimax", "deepseek", "together",
 	"fireworks", "cerebras", "zhipu", "nvidia", "opencode-go", "commandcode",
 }
@@ -179,6 +179,8 @@ func gatewayConfigFor(cfg config.ProviderConfig, name string) config.GatewayConf
 		return cfg.GreenPT
 	case "groq":
 		return cfg.Groq
+	case "martllm":
+		return cfg.MartLLM
 	case "openrouter":
 		return cfg.OpenRouter
 	case "qwen":
