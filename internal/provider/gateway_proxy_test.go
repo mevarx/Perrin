@@ -50,6 +50,38 @@ func TestGatewayProxyProvider_Models(t *testing.T) {
 	}
 }
 
+func TestInfronChatModels(t *testing.T) {
+	catalog := `{"data":[
+		{"id":"qwen/qwen3.6-plus","category_type":"LLM","supported_endpoint_types":["openai"],"supports_streaming":true,"supports_function_calling":true},
+		{"id":"image","category_type":"Image","supported_endpoint_types":["openai"]},
+		{"id":"other","category_type":"LLM","supported_endpoint_types":["decisions"],"supports_streaming":true,"supports_function_calling":true},
+		{"id":"old","category_type":"LLM","supported_endpoint_types":["openai"],"supports_streaming":true,"supports_function_calling":true,"deprecated":true},
+		{"id":"listed","category_type":"LLM","supported_endpoint_types":["openai"],"supports_streaming":true,"supports_function_calling":true,"is_display_only":true},
+		{"id":"no-stream","category_type":"LLM","supported_endpoint_types":["openai"],"supports_function_calling":true},
+		{"id":"no-tools","category_type":"LLM","supported_endpoint_types":["openai"],"supports_streaming":true}
+	]}`
+	got, err := infronChatModels(strings.NewReader(catalog))
+	if err != nil || len(got) != 1 || got[0] != "qwen/qwen3.6-plus" {
+		t.Fatalf("unexpected Infron model list %v, err %v", got, err)
+	}
+	if _, err := infronChatModels(strings.NewReader(`{"data":[`)); err == nil {
+		t.Fatal("truncated Infron catalog should return an error")
+	}
+}
+
+func TestInfronChatModelsNoMatches(t *testing.T) {
+	// A populated catalog with changed capability fields must not look empty.
+	models, err := infronChatModels(strings.NewReader(`{"data":[{"id":"qwen/qwen3.6-plus"}]}`))
+	if len(models) != 0 || err == nil || !strings.Contains(err.Error(), "no compatible chat models") {
+		t.Fatalf("expected an Infron compatibility error, got %v, %v", models, err)
+	}
+
+	models, err = infronChatModels(strings.NewReader(`{"data":[]}`))
+	if len(models) != 0 || err != nil {
+		t.Fatalf("expected an empty catalog, got %v, %v", models, err)
+	}
+}
+
 func TestGatewayProxyProvider_UnreachableError(t *testing.T) {
 	cfg := config.GatewayConfig{
 		BaseURL:      "http://localhost:59999/v1",

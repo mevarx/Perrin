@@ -39,7 +39,7 @@ contract see [hooks.md](hooks.md); for the threat model see
 
 **`cmd/perrin`** owns process startup and nothing else. It creates the data
 directories, opens the log, loads config (or `--config <path>`), builds the
-provider registry (Ollama plus 22 OpenAI-compatible gateways plus native
+provider registry (Ollama plus 23 OpenAI-compatible gateways plus native
 Anthropic, Copilot, and any custom endpoints) without blocking on network probes,
 opens the session store unless `[session] persist = false`, resolves the
 workspace, resumes a session, builds the shared hook runner (`session_hooks.go`)
