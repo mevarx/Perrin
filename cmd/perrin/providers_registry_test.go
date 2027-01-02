@@ -52,6 +52,24 @@ func isLocalGateway(baseURL string) bool {
 	return false
 }
 
+func TestInfronGateway(t *testing.T) {
+	cfg := config.DefaultConfig().Provider
+	gw := gatewayConfigFor(cfg, "infron")
+	if !isBuiltInProvider("infron") || gw.BaseURL != "https://llm.onerouter.pro/v1" ||
+		gw.APIKeyEnv != "INFRON_API_KEY" || gw.DefaultModel != "qwen/qwen3.6-plus" {
+		t.Fatalf("unexpected Infron preset: %+v", gw)
+	}
+
+	// An existing custom provider with the same name keeps its own URL and key.
+	cfg.Custom = map[string]config.GatewayConfig{
+		"infron": {BaseURL: "https://example.org/v1", APIKeyEnv: "MY_KEY"},
+	}
+	got := gatewayConfigFor(cfg, "infron")
+	if got.BaseURL != "https://example.org/v1" || got.APIKeyEnv != "MY_KEY" {
+		t.Fatal("built-in preset shadowed a custom provider")
+	}
+}
+
 // The providers added for v0.5.2 must all be present in the registry.
 func TestNewProvidersAreRegistered(t *testing.T) {
 	cfg := config.DefaultConfig().Provider

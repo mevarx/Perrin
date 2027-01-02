@@ -150,6 +150,9 @@ const (
 	SelfImproveAuto  = "auto"
 )
 
+// InfronBaseURL identifies the gateway with a mixed-capability model catalog.
+const InfronBaseURL = "https://llm.onerouter.pro/v1"
+
 // ProviderConfig specifies provider settings.
 type ProviderConfig struct {
 	Default string `toml:"default"`
@@ -167,6 +170,7 @@ type ProviderConfig struct {
 	Gemini      GatewayConfig            `toml:"gemini"`
 	GreenPT     GatewayConfig            `toml:"greenpt"`
 	Groq        GatewayConfig            `toml:"groq"`
+	Infron      GatewayConfig            `toml:"infron"`
 	MartLLM     GatewayConfig            `toml:"martllm"`
 	OpenRouter  GatewayConfig            `toml:"openrouter"`
 	Anthropic   GatewayConfig            `toml:"anthropic"`
@@ -330,6 +334,11 @@ func DefaultConfig() Config {
 				BaseURL:      "https://api.groq.com/openai/v1",
 				APIKeyEnv:    "GROQ_API_KEY",
 				DefaultModel: "openai/gpt-oss-120b",
+			},
+			Infron: GatewayConfig{
+				BaseURL:      InfronBaseURL,
+				APIKeyEnv:    "INFRON_API_KEY",
+				DefaultModel: "qwen/qwen3.6-plus",
 			},
 			MartLLM: GatewayConfig{
 				BaseURL:      "https://api.martllm.com/v1",
@@ -517,6 +526,7 @@ func allGateways(p ProviderConfig) []namedGateway {
 		{"gemini", p.Gemini},
 		{"greenpt", p.GreenPT},
 		{"groq", p.Groq},
+		{"infron", p.Infron},
 		{"martllm", p.MartLLM},
 		{"openrouter", p.OpenRouter},
 		{"anthropic", p.Anthropic},
@@ -883,6 +893,8 @@ func gatewayConfigPtr(cfg *Config, providerName string) *GatewayConfig {
 		return &cfg.Provider.GreenPT
 	case "groq":
 		return &cfg.Provider.Groq
+	case "infron":
+		return &cfg.Provider.Infron
 	case "martllm":
 		return &cfg.Provider.MartLLM
 	case "openrouter":

@@ -166,6 +166,11 @@ func (p *GatewayProxyProvider) Models(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("gateway %q returned status %d: %s", p.name, resp.StatusCode, string(body))
 	}
 
+	// A saved custom gateway called "infron" can still serve a plain ID list.
+	if p.name == "infron" && baseURL == config.InfronBaseURL {
+		return infronChatModels(resp.Body)
+	}
+
 	var result struct {
 		Data []struct {
 			ID string `json:"id"`
