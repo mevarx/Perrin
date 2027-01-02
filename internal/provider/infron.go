@@ -33,7 +33,7 @@ func infronChatModels(r io.Reader) ([]string, error) {
 		}
 	}
 	if len(catalog.Data) > 0 && len(models) == 0 {
-		return nil, fmt.Errorf("Infron returned %d entries but no compatible chat models. Check the catalog for active OpenAI-compatible models with streaming and tool calling", len(catalog.Data))
+		return nil, fmt.Errorf("received %d entries from Infron but no compatible chat models. Check the catalog for active OpenAI-compatible models with streaming and tool calling", len(catalog.Data))
 	}
 	return models, nil
 }
