@@ -69,6 +69,19 @@ func TestInfronChatModels(t *testing.T) {
 	}
 }
 
+func TestInfronChatModelsNoMatches(t *testing.T) {
+	// A populated catalog with changed capability fields must not look empty.
+	models, err := infronChatModels(strings.NewReader(`{"data":[{"id":"qwen/qwen3.6-plus"}]}`))
+	if len(models) != 0 || err == nil || !strings.Contains(err.Error(), "no compatible chat models") {
+		t.Fatalf("expected an Infron compatibility error, got %v, %v", models, err)
+	}
+
+	models, err = infronChatModels(strings.NewReader(`{"data":[]}`))
+	if len(models) != 0 || err != nil {
+		t.Fatalf("expected an empty catalog, got %v, %v", models, err)
+	}
+}
+
 func TestGatewayProxyProvider_UnreachableError(t *testing.T) {
 	cfg := config.GatewayConfig{
 		BaseURL:      "http://localhost:59999/v1",
